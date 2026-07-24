@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>HomeEye - 로그인</title>
+
+    <!-- 폰트 및 아이콘 -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@300;400;500;700;900&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: 'Noto Sans KR', sans-serif;
+        }
+
+        body {
+            background-color: #121212;
+            color: #ffffff;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+        }
+
+        .app-container {
+            width: 100%;
+            max-width: 480px;
+            height: 100vh;
+            background-color: #1a1a1a;
+            display: flex;
+            flex-direction: column;
+            padding: 30px 24px;
+            position: relative;
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+            overflow-y: auto;
+        }
+
+        .top-nav {
+            margin-bottom: 20px;
+        }
+
+        .back-btn {
+            color: #a0aec0;
+            font-size: 1.5rem;
+            text-decoration: none;
+            transition: color 0.3s;
+        }
+
+        .back-btn:hover {
+            color: #ffffff;
+        }
+
+        .header {
+            text-align: center;
+            margin-bottom: 40px;
+        }
+
+        .logo-icon {
+            color: #3b82f6;
+            margin-bottom: 15px;
+            font-size: 2.5rem;
+        }
+
+        .app-title {
+            font-weight: 700;
+            font-size: 1.8rem;
+        }
+
+        .form-container {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+
+        .form-group {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .form-group label {
+            font-size: 0.9rem;
+            color: #a0aec0;
+            font-weight: 500;
+        }
+
+        .form-group input {
+            width: 100%;
+            padding: 15px;
+            background-color: #2d3748;
+            border: 1px solid #4a5568;
+            border-radius: 12px;
+            color: #ffffff;
+            font-size: 1rem;
+            outline: none;
+            transition: border-color 0.3s;
+        }
+
+        .form-group input:focus {
+            border-color: #3b82f6;
+        }
+
+        .form-group input::placeholder {
+            color: #718096;
+        }
+
+        .submit-btn {
+            width: 100%;
+            padding: 16px;
+            background-color: #3b82f6;
+            color: white;
+            border: none;
+            border-radius: 12px;
+            font-size: 1.1rem;
+            font-weight: 700;
+            cursor: pointer;
+            transition: background-color 0.3s, transform 0.1s;
+            margin-top: 10px;
+        }
+
+        .submit-btn:hover, .submit-btn:active {
+            background-color: #2563eb;
+        }
+
+        .submit-btn:active {
+            transform: scale(0.98);
+        }
+
+        .toggle-text {
+            text-align: center;
+            margin-top: 25px;
+            color: #a0aec0;
+            font-size: 0.95rem;
+        }
+
+        .toggle-link {
+            color: #3b82f6;
+            text-decoration: none;
+            font-weight: 700;
+            margin-left: 5px;
+            cursor: pointer;
+        }
+
+        .toggle-link:hover {
+            text-decoration: underline;
+        }
+
+        .hidden-form {
+            display: none !important;
+        }
+    </style>
+</head>
+<body>
+<div class="app-container">
+
+    <div class="top-nav">
+        <a th:href="@{/}" class="back-btn"><i class="fa-solid fa-arrow-left"></i></a>
+    </div>
+
+    <div class="header">
+        <i class="fa-solid fa-shield-halved logo-icon"></i>
+        <h1 class="app-title">HomeEye</h1>
+    </div>
+
+    <div id="loginForm" class="form-container">
+        <form th:action="@{/login/process}" method="post">
+            <div class="form-group" style="margin-bottom: 20px;">
+                <label for="loginEmail">이메일 계정</label>
+                <input type="email" id="loginEmail" name="email" placeholder="example@homeeye.com" required>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 25px;">
+                <label for="loginPassword">비밀번호</label>
+                <input type="password" id="loginPassword" name="password" placeholder="비밀번호를 입력하세요" required>
+            </div>
+
+            <button type="submit" class="submit-btn">로그인</button>
+        </form>
+
+        <div class="toggle-text">
+            계정이 없으신가요? <span class="toggle-link" onclick="toggleForms()">회원가입 하기</span>
+        </div>
+    </div>
+
+    <div id="signupForm" class="form-container hidden-form">
+        <form th:action="@{/signup/process}" method="post">
+            <div class="form-group" style="margin-bottom: 20px;">
+                <label for="signupName">이름 또는 닉네임</label>
+                <input type="text" id="signupName" name="nickname" placeholder="CCTV 관리에 사용할 이름" required>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 20px;">
+                <label for="signupEmail">이메일 계정 (로그인 ID)</label>
+                <input type="email" id="signupEmail" name="email" placeholder="example@homeeye.com" required>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 25px;">
+                <label for="signupPassword">비밀번호 설정</label>
+                <input type="password" id="signupPassword" name="password" placeholder="8자리 이상 안전한 비밀번호" required>
+            </div>
+
+            <button type="submit" class="submit-btn">가입 완료하기</button>
+        </form>
+
+        <div class="toggle-text">
+            이미 계정이 있으신가요? <span class="toggle-link" onclick="toggleForms()">로그인 하기</span>
+        </div>
+    </div>
+
+</div>
+
+<script>
+    function toggleForms() {
+        const loginForm = document.getElementById('loginForm');
+        const signupForm = document.getElementById('signupForm');
+        const title = document.querySelector('.app-title');
+
+        if (loginForm.classList.contains('hidden-form')) {
+            signupForm.classList.add('hidden-form');
+            loginForm.classList.remove('hidden-form');
+            title.textContent = 'HomeEye';
+        } else {
+            loginForm.classList.add('hidden-form');
+            signupForm.classList.remove('hidden-form');
+            title.textContent = '회원가입';
+        }
+    }
+</script>
+</body>
+</html>

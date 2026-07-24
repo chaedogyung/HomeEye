@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Title</title>
+</head>
+<body>
+
+</body>
+</html><!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>HomeEye - 스마트폰 CCTV</title>
+    <!-- 폰트 적용 (Noto Sans KR) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@300;400;700;900&display=swap" rel="stylesheet">
+    <!-- 아이콘 적용 (FontAwesome) -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+    <style>
+        /* CSS Reset 및 기본 설정 */
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: 'Noto Sans KR', sans-serif;
+        }
+
+        body {
+            /* 배터리 절약 및 CCTV 앱 특성에 맞는 다크 테마 */
+            background-color: #121212;
+            color: #ffffff;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+        }
+
+        /* 모바일 앱 화면 비율에 맞춘 컨테이너 */
+        .app-container {
+            width: 100%;
+            max-width: 480px;
+            height: 100vh;
+            background-color: #1a1a1a;
+            display: flex;
+            flex-direction: column;
+            padding: 40px 24px;
+            position: relative;
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+        }
+
+        /* 헤더 영역 (로고 및 타이틀) */
+        .header {
+            text-align: center;
+            margin-bottom: 50px;
+            margin-top: 20px;
+        }
+
+        .logo-icon {
+            font-size: 3.5rem;
+            color: #3b82f6; /* 신뢰감을 주는 블루 포인트 컬러 */
+            margin-bottom: 15px;
+            text-shadow: 0 0 15px rgba(59, 130, 246, 0.4);
+        }
+
+        .app-title {
+            font-size: 2.2rem;
+            font-weight: 900;
+            letter-spacing: 1px;
+            margin-bottom: 8px;
+        }
+
+        .app-subtitle {
+            font-size: 1rem;
+            color: #a0aec0;
+            font-weight: 300;
+            word-break: keep-all;
+        }
+
+        /* 메인 버튼 영역 */
+        .action-buttons {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+            flex-grow: 1;
+            justify-content: center;
+        }
+
+        .btn {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            width: 100%;
+            padding: 30px 20px;
+            border-radius: 20px;
+            border: none;
+            cursor: pointer;
+            text-decoration: none;
+            transition: all 0.3s ease;
+        }
+
+        /* 카메라 모드 버튼 (주요 기능 - 하이라이트) */
+        .btn-camera {
+            background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
+            color: white;
+            box-shadow: 0 10px 20px rgba(37, 99, 235, 0.3);
+        }
+
+        .btn-camera:hover, .btn-camera:active {
+            transform: translateY(-2px);
+            box-shadow: 0 12px 25px rgba(37, 99, 235, 0.4);
+        }
+
+        /* 뷰어 모드 버튼 */
+        .btn-viewer {
+            background-color: #2d3748;
+            color: #e2e8f0;
+            border: 1px solid #4a5568;
+        }
+
+        .btn-viewer:hover, .btn-viewer:active {
+            background-color: #3f4756;
+            transform: translateY(-2px);
+        }
+
+        .btn i {
+            font-size: 2.5rem;
+            margin-bottom: 15px;
+        }
+
+        .btn-title {
+            font-size: 1.4rem;
+            font-weight: 700;
+            margin-bottom: 5px;
+        }
+
+        .btn-desc {
+            font-size: 0.85rem;
+            font-weight: 300;
+            opacity: 0.9;
+        }
+
+        /* 하단 푸터 (로그인/설정 링크 등) */
+        .footer {
+            text-align: center;
+            margin-top: auto;
+            padding-top: 20px;
+        }
+
+        .footer-link {
+            color: #a0aec0;
+            font-size: 0.9rem;
+            text-decoration: none;
+            border-bottom: 1px solid #a0aec0;
+            padding-bottom: 2px;
+            transition: color 0.3s;
+        }
+
+        .footer-link:hover {
+            color: #ffffff;
+            border-bottom-color: #ffffff;
+        }
+    </style>
+</head>
+<body>
+
+<div class="app-container">
+
+    <!-- 앱 로고 및 타이틀 -->
+    <div class="header">
+        <i class="fa-solid fa-shield-halved logo-icon"></i>
+        <h1 class="app-title">HomeEye</h1>
+        <p class="app-subtitle">잠들어 있던 스마트폰, 우리 집의 든든한 눈이 되다</p>
+    </div>
+
+    <!-- 모드 선택 버튼 -->
+    <div class="action-buttons">
+
+        <!-- 카메라 모드 (해당 기기를 CCTV로 사용) -->
+        <!-- 향후 카메라 스트리밍 페이지로 이동하도록 th:href 수정 필요 -->
+        <a th:href="@{/camera}" class="btn btn-camera">
+            <i class="fa-solid fa-video"></i>
+            <span class="btn-title">카메라로 사용하기</span>
+            <span class="btn-desc">이 기기를 벽에 거치하여 CCTV로 사용합니다</span>
+        </a>
+
+        <!-- 뷰어 모드 (다른 기기를 모니터링) -->
+        <!-- 향후 모니터링 목록 페이지로 이동하도록 th:href 수정 필요 -->
+        <a th:href="@{/viewer}" class="btn btn-viewer">
+            <i class="fa-solid fa-mobile-screen-button"></i>
+            <span class="btn-title">CCTV 모니터링하기</span>
+            <span class="btn-desc">이 기기로 우리 집 CCTV 화면을 확인합니다</span>
+        </a>
+
+    </div>
+
+    <!-- 하단 링크 (로그인/설정) -->
+    <div class="footer">
+        <!-- 계정 연동이나 설정을 위한 페이지 링크 -->
+        <a th:href="@{/login}" class="footer-link">로그인 및 회원가입</a>
+    </div>
+
+</div>
+
+</body>
+</html>
