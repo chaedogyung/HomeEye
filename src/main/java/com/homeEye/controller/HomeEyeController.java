@@ -2,6 +2,7 @@ package com.homeEye.controller;
 
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 
 @Controller
 public class HomeEyeController {
@@ -41,4 +42,5 @@ public class HomeEyeController {
         // 추후 templates/login.html 파일을 만들어야 합니다.
         return "login";
     }
+
 }

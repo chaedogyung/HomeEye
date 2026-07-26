@@ -3,13 +3,14 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>HomeEye - 로그인</title>
+    <title>HomeEye - 로그인 및 회원가입</title>
 
-    <!-- 폰트 및 아이콘 -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@300;400;500;700;900&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- jQuery 라이브러리 추가 -->
+    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
 
     <style>
         * {
@@ -58,7 +59,7 @@
 
         .header {
             text-align: center;
-            margin-bottom: 40px;
+            margin-bottom: 30px;
         }
 
         .logo-icon {
@@ -72,6 +73,29 @@
             font-size: 1.8rem;
         }
 
+        /* 커스텀 메시지 박스 스타일 (alert 대체용) */
+        #messageBox {
+            display: none;
+            padding: 15px;
+            margin-bottom: 20px;
+            border-radius: 12px;
+            text-align: center;
+            font-size: 0.95rem;
+            font-weight: 500;
+        }
+
+        .msg-success {
+            background-color: rgba(16, 185, 129, 0.15);
+            color: #10b981;
+            border: 1px solid rgba(16, 185, 129, 0.3);
+        }
+
+        .msg-error {
+            background-color: rgba(239, 68, 68, 0.15);
+            color: #ef4444;
+            border: 1px solid rgba(239, 68, 68, 0.3);
+        }
+
         .form-container {
             display: flex;
             flex-direction: column;
@@ -82,6 +106,7 @@
             display: flex;
             flex-direction: column;
             gap: 8px;
+            margin-bottom: 20px;
         }
 
         .form-group label {
@@ -121,16 +146,11 @@
             font-weight: 700;
             cursor: pointer;
             transition: background-color 0.3s, transform 0.1s;
-            margin-top: 10px;
         }
 
-        .submit-btn:hover, .submit-btn:active {
-            background-color: #2563eb;
-        }
-
-        .submit-btn:active {
-            transform: scale(0.98);
-        }
+        .submit-btn:hover { background-color: #2563eb; }
+        .submit-btn:active { transform: scale(0.98); }
+        .submit-btn:disabled { background-color: #4b5563; cursor: not-allowed; }
 
         .toggle-text {
             text-align: center;
@@ -147,13 +167,7 @@
             cursor: pointer;
         }
 
-        .toggle-link:hover {
-            text-decoration: underline;
-        }
-
-        .hidden-form {
-            display: none !important;
-        }
+        .toggle-link:hover { text-decoration: underline; }
     </style>
 </head>
 <body>
@@ -165,72 +179,159 @@
 
     <div class="header">
         <i class="fa-solid fa-shield-halved logo-icon"></i>
-        <h1 class="app-title">HomeEye</h1>
+        <h1 class="app-title" id="pageTitle">HomeEye</h1>
     </div>
 
-    <div id="loginForm" class="form-container">
-        <form th:action="@{/login/process}" method="post">
-            <div class="form-group" style="margin-bottom: 20px;">
+    <!-- 결과 메시지 표시 영역 -->
+    <div id="messageBox"></div>
+
+    <div id="loginFormWrapper" class="form-container">
+        <form id="loginForm">
+            <div class="form-group">
                 <label for="loginEmail">이메일 계정</label>
                 <input type="email" id="loginEmail" name="email" placeholder="example@homeeye.com" required>
             </div>
-
-            <div class="form-group" style="margin-bottom: 25px;">
+            <div class="form-group">
                 <label for="loginPassword">비밀번호</label>
                 <input type="password" id="loginPassword" name="password" placeholder="비밀번호를 입력하세요" required>
             </div>
-
             <button type="submit" class="submit-btn">로그인</button>
         </form>
-
         <div class="toggle-text">
-            계정이 없으신가요? <span class="toggle-link" onclick="toggleForms()">회원가입 하기</span>
+            계정이 없으신가요? <span class="toggle-link" id="showSignup">회원가입 하기</span>
         </div>
     </div>
 
-    <div id="signupForm" class="form-container hidden-form">
-        <form th:action="@{/signup/process}" method="post">
-            <div class="form-group" style="margin-bottom: 20px;">
+    <div id="signupFormWrapper" class="form-container" style="display: none;">
+        <form id="signupForm">
+            <div class="form-group">
                 <label for="signupName">이름 또는 닉네임</label>
                 <input type="text" id="signupName" name="nickname" placeholder="CCTV 관리에 사용할 이름" required>
             </div>
-
-            <div class="form-group" style="margin-bottom: 20px;">
+            <div class="form-group">
                 <label for="signupEmail">이메일 계정 (로그인 ID)</label>
                 <input type="email" id="signupEmail" name="email" placeholder="example@homeeye.com" required>
             </div>
-
-            <div class="form-group" style="margin-bottom: 25px;">
+            <div class="form-group">
                 <label for="signupPassword">비밀번호 설정</label>
                 <input type="password" id="signupPassword" name="password" placeholder="8자리 이상 안전한 비밀번호" required>
             </div>
-
-            <button type="submit" class="submit-btn">가입 완료하기</button>
+            <button type="submit" class="submit-btn" id="signupSubmitBtn">가입 완료하기</button>
         </form>
-
         <div class="toggle-text">
-            이미 계정이 있으신가요? <span class="toggle-link" onclick="toggleForms()">로그인 하기</span>
+            이미 계정이 있으신가요? <span class="toggle-link" id="showLogin">로그인 하기</span>
         </div>
     </div>
 
 </div>
 
 <script>
-    function toggleForms() {
-        const loginForm = document.getElementById('loginForm');
-        const signupForm = document.getElementById('signupForm');
-        const title = document.querySelector('.app-title');
+    $(document).ready(function() {
 
-        if (loginForm.classList.contains('hidden-form')) {
-            signupForm.classList.add('hidden-form');
-            loginForm.classList.remove('hidden-form');
-            title.textContent = 'HomeEye';
-        } else {
-            loginForm.classList.add('hidden-form');
-            signupForm.classList.remove('hidden-form');
-            title.textContent = '회원가입';
+        // 1. 메시지 출력 헬퍼 함수 (alert 대체)
+        function showMessage(message, isError) {
+            var $box = $('#messageBox');
+            $box.text(message)
+                .removeClass('msg-success msg-error')
+                .addClass(isError ? 'msg-error' : 'msg-success')
+                .slideDown(300);
+
+            // 3초 후 자동으로 메시지 숨김
+            setTimeout(function() {
+                $box.slideUp(300);
+            }, 3000);
         }
-    }
+
+        // 2. 화면 전환 토글 로직 (jQuery 애니메이션 적용)
+        $('#showSignup').on('click', function() {
+            $('#loginFormWrapper').hide();
+            $('#signupFormWrapper').fadeIn(400);
+            $('#pageTitle').text('회원가입');
+            $('#messageBox').hide(); // 전환 시 메시지 초기화
+        });
+
+        $('#showLogin').on('click', function() {
+            $('#signupFormWrapper').hide();
+            $('#loginFormWrapper').fadeIn(400);
+            $('#pageTitle').text('HomeEye');
+            $('#messageBox').hide();
+        });
+
+        // 3. API 서버(포트 8081)로 회원가입(AJAX) 요청 전송
+        $('#signupForm').on('submit', function(e) {
+            e.preventDefault(); // 기본 폼 제출(새로고침) 방지
+
+            var $btn = $('#signupSubmitBtn');
+            $btn.prop('disabled', true).text('처리 중...'); // 중복 클릭 방지
+
+            // 폼 데이터를 DTO 형식에 맞춰 JSON 객체로 생성
+            var requestData = {
+                nickname: $('#signupName').val(),
+                email: $('#signupEmail').val(),
+                password: $('#signupPassword').val()
+            };
+
+            $.ajax({
+                // 새 프로젝트(homeEyeData)의 API 엔드포인트
+                url: 'http://localhost:8081/users/new',
+                type: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify(requestData),
+                success: function(response) {
+                    // 서버가 201 CREATED 등 성공 응답을 보냈을 때
+                    showMessage('회원가입이 성공적으로 완료되었습니다. 로그인해주세요.', false);
+
+                    // 폼 데이터 초기화 및 로그인 화면으로 전환
+                    $('#signupForm')[0].reset();
+                    setTimeout(function() {
+                        $('#showLogin').click();
+                    }, 1500);
+                },
+                error: function(xhr) {
+                    // 서버가 400 BAD_REQUEST 등 실패 응답을 보냈을 때 (예: 중복 이메일)
+                    var errorMessage = xhr.responseText ? xhr.responseText : '회원가입 처리 중 오류가 발생했습니다.';
+                    showMessage(errorMessage, true);
+                },
+                complete: function() {
+                    // 성공/실패 여부 상관없이 버튼 상태 복구
+                    $btn.prop('disabled', false).text('가입 완료하기');
+                }
+            });
+        });
+
+        // 4. 로그인 요청 처리 (임시)
+        $('#loginForm').on('submit', function(e) {debugger;
+            e.preventDefault();
+
+            const loginData = {
+                email: $(this).find('input[type="email"]').val(),
+                password: $(this).find('input[type="password"]').val()
+            };
+
+            $.ajax({
+                url: 'http://localhost:8081/users/login',
+                type: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify(loginData),
+                success: function(response) {
+                    // 핵심 로직: 서버로부터 받은 JWT 토큰을 브라우저 로컬 스토리지에 안전하게 보관!
+                    localStorage.setItem("jwtToken", response.token);
+
+                    showMessage("로그인 성공! 메인 화면으로 이동합니다.", 'success');
+                    setTimeout(function() {
+                        window.location.href = '/';
+                    }, 1500);
+                },
+                error: function(xhr) {
+                    if (xhr.status === 401) {
+                        showMessage("이메일 또는 비밀번호를 다시 확인해주세요.", 'error');
+                    } else {
+                        showMessage("서버 오류가 발생했습니다. 잠시 후 시도해주세요.", 'error');
+                    }
+                }
+            });
+        });
+    });
 </script>
 </body>
 </html>

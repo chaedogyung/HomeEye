@@ -1,5 +1,3 @@
-
-
 package com.homeEye.config;
 
 import org.springframework.context.annotation.Bean;
