@@ -2,7 +2,6 @@ package com.homeEye.controller;
 
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PostMapping;
 
 @Controller
 public class HomeEyeController {
@@ -12,7 +11,8 @@ public class HomeEyeController {
      */
     @GetMapping("/")
     public String home() {
-        // 뷰 리졸버(View Resolver)가 src/main/resources/templates/ 폴더 내의 index.html을 찾아 렌더링합니다.
+        // 뷰 리졸버(View Resolver)가 src/main/resources/templates/ 폴더 내의 index.html을 찾아
+        // 렌더링합니다.
         return "index";
     }
 
@@ -41,6 +41,14 @@ public class HomeEyeController {
     public String loginPage() {
         // 추후 templates/login.html 파일을 만들어야 합니다.
         return "login";
+    }
+
+    /**
+     * '현재 기기를 카메라로 등록' 버튼 클릭 시 이동할 기기 추가 화면
+     */
+    @GetMapping("/add-camera")
+    public String addCameraPage() {
+        return "add-camera";
     }
 
 }

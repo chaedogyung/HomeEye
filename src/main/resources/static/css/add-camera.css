@@ -1,0 +1,125 @@
+.add-device-section {
+    background-color: rgba(255, 255, 255, 0.1);
+    padding: 20px;
+    border-radius: 12px;
+    margin-bottom: 25px;
+}
+
+.add-device-section label {
+    display: block;
+    font-size: 0.9rem;
+    margin-bottom: 10px;
+    color: #cbd5e1;
+}
+
+.form-input {
+    width: 100%;
+    padding: 15px;
+    border-radius: 8px;
+    border: 1px solid #4a5568;
+    background-color: rgba(0, 0, 0, 0.2);
+    color: white;
+    font-size: 1rem;
+    margin-bottom: 15px;
+}
+
+.form-input:focus {
+    outline: none;
+    border-color: #3b82f6;
+    box-shadow: 0 0 5px rgba(59, 130, 246, 0.5);
+}
+
+.btn-small {
+    padding: 15px 20px;
+    border-radius: 12px;
+}
+
+.btn-small .btn-title {
+    font-size: 1.1rem;
+    margin-bottom: 0;
+}
+
+.viewer-list-section {
+    background-color: rgba(255, 255, 255, 0.05);
+    padding: 20px;
+    border-radius: 12px;
+    flex-grow: 1;
+    overflow-y: auto;
+}
+
+.section-title {
+    color: white;
+    font-size: 1.1rem;
+    margin-bottom: 5px;
+}
+
+.section-desc {
+    color: #94a3b8;
+    font-size: 0.85rem;
+    margin-bottom: 15px;
+}
+
+.viewer-list-container {
+    display: flex;
+    flex-direction: column;
+    gap: 15px;
+}
+
+.viewer-item {
+    background: rgba(0, 0, 0, 0.3);
+    border-radius: 10px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+}
+
+.viewer-thumbnail {
+    width: 100%;
+    height: 120px;
+    background-color: #1e293b;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #64748b;
+    font-size: 2.5rem;
+    position: relative;
+}
+
+.viewer-thumbnail-icon {
+    opacity: 0.5;
+}
+
+.viewer-thumbnail-badge {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    background-color: rgba(0, 0, 0, 0.6);
+    color: white;
+    padding: 3px 8px;
+    border-radius: 12px;
+    font-size: 0.7rem;
+}
+
+.viewer-info {
+    padding: 12px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.viewer-icon {
+    font-size: 1.2rem;
+    color: #3b82f6;
+}
+
+.viewer-name {
+    font-weight: 600;
+    color: #f1f5f9;
+}
+
+.empty-message {
+    text-align: center;
+    padding: 30px 0;
+    color: #64748b;
+    font-size: 0.95rem;
+}

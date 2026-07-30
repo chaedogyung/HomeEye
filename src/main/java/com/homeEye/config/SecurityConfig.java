@@ -20,28 +20,9 @@ public class SecurityConfig {
                 // 개발 편의를 위해 CSRF 보안을 비활성화 (실제 서비스 시에는 활성화 필요)
                 .csrf(csrf -> csrf.disable())
 
-                // HTTP 요청에 대한 권한 설정
+                // HTTP 요청에 대한 권한 설정 (현재 화면 서버이므로 모두 허용하고, 실제 보안은 JS와 Data 서버에서 처리)
                 .authorizeHttpRequests(auth -> auth
-                        // 메인 페이지, 로그인, 회원가입 처리 URL 및 정적 리소스는 누구나 접근 가능하도록 허용
-                        .requestMatchers("/", "/login", "/login/process", "/signup/process", "/css/**", "/js/**", "/images/**").permitAll()
-
-                        // 그 외의 모든 요청(카메라, 뷰어 등)은 로그인한 사용자만 접근 가능
-                        .anyRequest().authenticated()
-                )
-
-                // 폼 로그인 설정 (필요시 추가)
-                .formLogin(form -> form
-                        .loginPage("/login")               // 커스텀 로그인 페이지 URL
-                        .loginProcessingUrl("/login/process") // 로그인 처리 URL (HTML 폼의 action과 일치)
-                        .defaultSuccessUrl("/")            // 로그인 성공 시 이동할 기본 페이지
-                        .permitAll()
-                )
-
-                // 로그아웃 설정
-                .logout(logout -> logout
-                        .logoutUrl("/logout")
-                        .logoutSuccessUrl("/")
-                        .permitAll()
+                        .anyRequest().permitAll()
                 );
 
         // 설정을 빌드하여 반환합니다.

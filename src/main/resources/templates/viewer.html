@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>HomeEye - 뷰어 모드</title>
+    <!-- 폰트 적용 -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@300;400;500;700;900&display=swap" rel="stylesheet">
+    <!-- 아이콘 적용 -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <link rel="stylesheet" th:href="@{/css/viewer.css}">
+</head>
+<body>
+
+<div class="app-container">
+    
+    <!-- 상단 네비게이션 -->
+    <div class="top-nav">
+        <a th:href="@{/}" class="back-btn" title="메인으로 돌아가기" id="btnBack"><i class="fa-solid fa-arrow-left"></i></a>
+        <div class="status-badge connecting" id="statusBadge">
+            <i class="fa-solid fa-circle-notch fa-spin"></i> 연결 대기중
+        </div>
+    </div>
+
+    <!-- 비디오 스트리밍 영역 -->
+    <div class="video-container">
+        <video id="remoteFeed" autoplay playsinline></video>
+        
+        <div class="info-message" id="infoMessage">
+            <div class="loader" id="loader"></div>
+            <h3 id="infoText">CCTV 카메라 연결을 기다리는 중...</h3>
+            <p style="margin-top: 10px; font-size: 0.9rem; color: #ccc;">다른 기기에서 '카메라로 사용하기'를 실행해 주세요.</p>
+        </div>
+    </div>
+
+    <!-- 하단 컨트롤 -->
+    <div class="controls" style="display: none;" id="controlsArea">
+        <button class="control-btn" id="btnMic" title="마이크 (말하기)">
+            <i class="fa-solid fa-microphone-slash"></i>
+        </button>
+        <button class="control-btn btn-disconnect" id="btnDisconnect" title="연결 종료">
+            <i class="fa-solid fa-phone-slash"></i>
+        </button>
+    </div>
+
+</div>
+
+<!-- 자바스크립트 분리 -->
+<script th:src="@{/js/viewer.js}"></script>
+
+</body>
+</html>
