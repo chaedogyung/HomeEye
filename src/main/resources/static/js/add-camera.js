@@ -19,8 +19,8 @@ document.addEventListener("DOMContentLoaded", function () {
     const apiHost = 'http://' + window.location.hostname + ':8081';
     
     // 뷰어 목록 불러오기
-    fetch(apiHost + '/api/devices', {
-        method: 'GET',
+    fetch(apiHost + '/api/devices/list', {
+        method: 'POST',
         headers: {
             'Authorization': 'Bearer ' + token
         }

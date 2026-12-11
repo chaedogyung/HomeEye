@@ -63,9 +63,13 @@ document.addEventListener("DOMContentLoaded", function () {
     async function loadDeviceName() {
         const apiHost = 'http://' + window.location.hostname + ':8081';
         try {
-            const res = await fetch(apiHost + '/api/devices/' + encodeURIComponent(deviceId), {
-                method: 'GET',
-                headers: { 'Authorization': 'Bearer ' + token }
+            const res = await fetch(apiHost + '/api/devices/check', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': 'Bearer ' + token
+                },
+                body: JSON.stringify({ deviceId: deviceId })
             });
             if (res.ok) {
                 const data = await res.json();

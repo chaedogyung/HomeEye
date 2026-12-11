@@ -41,9 +41,13 @@ document.addEventListener("DOMContentLoaded", function () {
         sessionStorage.removeItem("skipAutoEnter");
 
         // ===== 1. 현재 기기가 이 계정에 이미 등록되어 있는지 확인 =====
-        fetch(apiHost + '/api/devices/' + encodeURIComponent(deviceId), {
-            method: 'GET',
-            headers: { 'Authorization': 'Bearer ' + token }
+        fetch(apiHost + '/api/devices/check', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer ' + token
+            },
+            body: JSON.stringify({ deviceId: deviceId })
         }).then(res => {
             if (res.ok) return res.json();
             if (res.status === 404) return null; // 미등록 기기
@@ -133,8 +137,8 @@ document.addEventListener("DOMContentLoaded", function () {
         }
 
         // 기기 목록 불러오기
-        fetch(apiHost + '/api/devices', {
-            method: 'GET',
+        fetch(apiHost + '/api/devices/list', {
+            method: 'POST',
             headers: {
                 'Authorization': 'Bearer ' + token
             }
@@ -293,11 +297,13 @@ document.addEventListener("DOMContentLoaded", function () {
     function deleteDevice(apiHost, device) {
         if (!confirm(`'${device.deviceName}' 기기를 목록에서 삭제하시겠습니까?`)) return;
 
-        fetch(apiHost + '/api/devices/' + encodeURIComponent(device.deviceId), {
-            method: 'DELETE',
+        fetch(apiHost + '/api/devices/delete', {
+            method: 'POST',
             headers: {
+                'Content-Type': 'application/json',
                 'Authorization': 'Bearer ' + token
-            }
+            },
+            body: JSON.stringify({ deviceId: device.deviceId })
         }).then(async res => {
             if (res.ok) {
                 window.location.reload();
