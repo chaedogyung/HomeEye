@@ -1,17 +1,9 @@
 document.addEventListener("DOMContentLoaded", function () {
-    
-    // 1. 보안 체크: 로그인(토큰) 확인
-    const token = localStorage.getItem("jwtToken");
-    if (!token) {
-        alert("비정상적인 접근입니다. 로그인이 필요합니다.");
-        window.location.href = '/login';
-        return;
-    }
 
     // 이 화면을 벗어나 메인으로 돌아갔을 때 자동 진입이 다시 일어나지 않도록 표시
     sessionStorage.setItem("skipAutoEnter", "1");
 
-    // 2. HTML 요소 가져오기
+    // 1. HTML 요소 가져오기
     const cameraGrid = document.getElementById("cameraGrid");
     const infoMessage = document.getElementById("infoMessage");
     const infoText = document.getElementById("infoText");
@@ -20,40 +12,31 @@ document.addEventListener("DOMContentLoaded", function () {
     const btnDisconnect = document.getElementById("btnDisconnect");
     const btnShowAll = document.getElementById("btnShowAll");
 
-    function generateUUID() {
-        return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
-            const r = Math.random() * 16 | 0;
-            const v = c === 'x' ? r : (r & 0x3 | 0x8);
-            return v.toString(16);
-        });
-    }
-
-    let deviceId = localStorage.getItem("deviceId");
-    if (!deviceId) {
-        deviceId = generateUUID();
-        localStorage.setItem("deviceId", deviceId);
-    }
-
-    // 특정 카메라로 바로 진입한 경우(?cameraId=...) 해당 카메라에 초기 포커스
-    const urlParams = new URLSearchParams(window.location.search);
-    let initialFocusCameraId = urlParams.get("cameraId");
-    let focusedCameraId = null;
-
+    let focusedPeerToken = null;
     let signalingSocket = null;
-    // cameraDeviceId -> { deviceId, deviceName, pc, pendingCandidates, localAudioStream, connected, els }
+    // cameraPeerToken (암호화 토큰) -> { peerToken, deviceName, pc, pendingCandidates, localAudioStream, connected, els }
     const peers = new Map();
 
-    const iceServers = {
-        iceServers: [
-            { urls: 'stun:stun.l.google.com:19302' },
-            { urls: 'stun:stun1.l.google.com:19302' },
-            {
-                urls: 'turn:openrelay.metered.ca:80',
-                username: 'openrelayproject',
-                credential: 'openrelayproject'
-            }
-        ]
+    let iceServersConfig = {
+        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
     };
+
+    // 인증된 서버 세션에서 WebRTC ICE/TURN 설정 로드
+    async function loadSessionConfig() {
+        const res = await fetch('/bff/webrtc/config', { method: 'POST' });
+        if (res.status === 401) {
+            alert("로그인이 필요합니다.");
+            window.location.href = '/login';
+            return false;
+        }
+        if (res.ok) {
+            const data = await res.json();
+            if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+                iceServersConfig = { iceServers: data.iceServers };
+            }
+        }
+        return true;
+    }
 
     function sendSignal(payload) {
         if (signalingSocket && signalingSocket.readyState === WebSocket.OPEN) {
@@ -85,7 +68,7 @@ document.addEventListener("DOMContentLoaded", function () {
         cameraGrid.style.display = 'grid';
         cameraGrid.dataset.count = total <= 4 ? String(total) : 'many';
 
-        if (focusedCameraId && !peers.has(focusedCameraId)) {
+        if (focusedPeerToken && !peers.has(focusedPeerToken)) {
             setFocusedCamera(null);
         }
 
@@ -98,10 +81,10 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
-    function setFocusedCamera(cameraId) {
-        focusedCameraId = cameraId;
-        peers.forEach((peer, id) => {
-            const isFocused = id === focusedCameraId;
+    function setFocusedCamera(peerToken) {
+        focusedPeerToken = peerToken;
+        peers.forEach((peer, token) => {
+            const isFocused = token === focusedPeerToken;
             peer.els.card.classList.toggle('focused', isFocused);
             peer.els.btnExpand.innerHTML = isFocused
                 ? '<i class="fa-solid fa-compress"></i>'
@@ -109,7 +92,7 @@ document.addEventListener("DOMContentLoaded", function () {
             peer.els.btnExpand.title = isFocused ? '분할 화면으로 돌아가기' : '전체 화면으로 확대';
         });
 
-        if (focusedCameraId) {
+        if (focusedPeerToken) {
             cameraGrid.classList.add('focused-mode');
             if (btnShowAll) btnShowAll.style.display = 'flex';
         } else {
@@ -118,9 +101,9 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
-    // 카메라 카드 DOM 생성 또는 기존 엔트리 반환
-    function ensureCameraEntry(cameraId, deviceName) {
-        let entry = peers.get(cameraId);
+    // 카메라 카드 DOM 생성 또는 기존 엔트리 반환 (DOM 속성에 식별자 미노출)
+    function ensureCameraEntry(peerToken, deviceName) {
+        let entry = peers.get(peerToken);
         if (entry) {
             if (deviceName && deviceName !== entry.deviceName) {
                 entry.deviceName = deviceName;
@@ -133,7 +116,6 @@ document.addEventListener("DOMContentLoaded", function () {
 
         const card = document.createElement('div');
         card.className = 'camera-card';
-        card.dataset.cameraId = cameraId;
 
         const video = document.createElement('video');
         video.autoplay = true;
@@ -194,7 +176,7 @@ document.addEventListener("DOMContentLoaded", function () {
         btnMic.className = 'card-icon-btn';
         btnMic.title = '이 카메라에 말하기';
         btnMic.innerHTML = '<i class="fa-solid fa-microphone-slash"></i>';
-        btnMic.addEventListener('click', () => toggleMicForCamera(cameraId));
+        btnMic.addEventListener('click', () => toggleMicForCamera(peerToken));
 
         // 확대/분할 전환 버튼
         const btnExpand = document.createElement('button');
@@ -202,10 +184,10 @@ document.addEventListener("DOMContentLoaded", function () {
         btnExpand.title = '전체 화면으로 확대';
         btnExpand.innerHTML = '<i class="fa-solid fa-expand"></i>';
         btnExpand.addEventListener('click', () => {
-            if (focusedCameraId === cameraId) {
+            if (focusedPeerToken === peerToken) {
                 setFocusedCamera(null);
             } else {
-                setFocusedCamera(cameraId);
+                setFocusedCamera(peerToken);
             }
         });
 
@@ -221,7 +203,7 @@ document.addEventListener("DOMContentLoaded", function () {
         cameraGrid.appendChild(card);
 
         entry = {
-            deviceId: cameraId,
+            peerToken: peerToken,
             deviceName: displayName,
             pc: null,
             pendingCandidates: [],
@@ -229,35 +211,29 @@ document.addEventListener("DOMContentLoaded", function () {
             connected: false,
             els: { card, video, loadingEl, dotEl, stateEl, nameEl, btnMute, btnMic, btnExpand }
         };
-        peers.set(cameraId, entry);
-
-        if (initialFocusCameraId && initialFocusCameraId === cameraId) {
-            initialFocusCameraId = null;
-            setFocusedCamera(cameraId);
-        }
+        peers.set(peerToken, entry);
 
         updateLayoutAndStatus();
         return entry;
     }
 
-    // 3. 특정 카메라용 WebRTC PeerConnection 초기화
-    function initPeerConnection(cameraId, deviceName) {
-        const entry = ensureCameraEntry(cameraId, deviceName);
+    // 2. 특정 카메라용 WebRTC PeerConnection 초기화
+    function initPeerConnection(peerToken, deviceName) {
+        const entry = ensureCameraEntry(peerToken, deviceName);
 
         if (entry.pc) {
             entry.pc.close();
         }
         entry.pendingCandidates = [];
 
-        const pc = new RTCPeerConnection(iceServers);
+        const pc = new RTCPeerConnection(iceServersConfig);
         entry.pc = pc;
 
         pc.ontrack = (event) => {
-            console.log(`원격 스트림 수신 (${cameraId}):`, event.track.kind);
             const stream = event.streams[0];
             if (stream && entry.els.video.srcObject !== stream) {
                 entry.els.video.srcObject = stream;
-                entry.els.video.play().catch(err => console.warn("자동 재생 재시도 필요:", err));
+                entry.els.video.play().catch(() => {});
             }
             entry.connected = true;
             entry.els.loadingEl.style.display = 'none';
@@ -270,14 +246,13 @@ document.addEventListener("DOMContentLoaded", function () {
             if (event.candidate) {
                 sendSignal({
                     type: "candidate",
-                    targetDeviceId: cameraId,
+                    targetPeerToken: peerToken,
                     candidate: event.candidate
                 });
             }
         };
 
         pc.onconnectionstatechange = () => {
-            console.log(`Camera(${cameraId}) state:`, pc.connectionState);
             if (pc.connectionState === 'connected') {
                 entry.connected = true;
                 entry.els.loadingEl.style.display = 'none';
@@ -301,14 +276,13 @@ document.addEventListener("DOMContentLoaded", function () {
         for (const candidate of queue) {
             try {
                 await entry.pc.addIceCandidate(new RTCIceCandidate(candidate));
-            } catch (err) {
-                console.error(`대기중 ICE Candidate 추가 실패 (${entry.deviceId}):`, err);
+            } catch (_) {
             }
         }
     }
 
-    function removeCamera(cameraId) {
-        const entry = peers.get(cameraId);
+    function removeCamera(peerToken) {
+        const entry = peers.get(peerToken);
         if (!entry) return;
 
         if (entry.localAudioStream) {
@@ -319,20 +293,20 @@ document.addEventListener("DOMContentLoaded", function () {
         }
         entry.els.video.srcObject = null;
         entry.els.card.remove();
-        peers.delete(cameraId);
+        peers.delete(peerToken);
 
         updateLayoutAndStatus();
     }
 
     function closeAllPeers() {
-        for (const cameraId of Array.from(peers.keys())) {
-            removeCamera(cameraId);
+        for (const peerToken of Array.from(peers.keys())) {
+            removeCamera(peerToken);
         }
     }
 
     // 특정 카메라와의 양방향 마이크 토글
-    async function toggleMicForCamera(cameraId) {
-        const entry = peers.get(cameraId);
+    async function toggleMicForCamera(peerToken) {
+        const entry = peers.get(peerToken);
         if (!entry || !entry.pc) return;
 
         if (!entry.localAudioStream) {
@@ -353,11 +327,10 @@ document.addEventListener("DOMContentLoaded", function () {
                 await entry.pc.setLocalDescription(offer);
                 sendSignal({
                     type: "offer",
-                    targetDeviceId: cameraId,
+                    targetPeerToken: peerToken,
                     sdp: entry.pc.localDescription
                 });
-            } catch (err) {
-                console.error("마이크 접근 오류:", err);
+            } catch (_) {
                 alert("마이크를 사용할 수 없거나 권한이 거부되었습니다.");
             }
         } else {
@@ -375,57 +348,39 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
-    // 4. 시그널링 서버(WebSocket) 연결
+    // 3. 시그널링 서버(WebSocket) 연결 (계정/기기 ID는 서버 세션·HttpOnly 쿠키로 자동 인증)
     function connectSignalingServer() {
-        let roomId = "default";
-        try {
-            const payload = JSON.parse(atob(token.split('.')[1]));
-            roomId = payload.sub;
-        } catch (e) {
-            console.error("토큰 파싱 실패", e);
-        }
-
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const qs = new URLSearchParams({
-            roomId: roomId,
-            deviceId: deviceId,
-            role: 'VIEWER'
-        });
-        signalingSocket = new WebSocket(protocol + '//' + window.location.host + '/signaling?' + qs.toString());
-
-        signalingSocket.onopen = () => {
-            console.log("WebSocket connected as VIEWER:", deviceId);
-        };
+        signalingSocket = new WebSocket(protocol + '//' + window.location.host + '/signaling?role=VIEWER');
 
         signalingSocket.onmessage = async (event) => {
             const message = JSON.parse(event.data);
 
             if (message.type === 'camera_list') {
-                // 이미 온라인 상태인 카메라들의 카드를 미리 표시 (서버가 각 카메라에 viewer_ready를 이미 전달함)
                 if (Array.isArray(message.cameras)) {
                     message.cameras.forEach(cam => {
-                        if (cam.deviceId) {
-                            ensureCameraEntry(cam.deviceId, cam.deviceName);
+                        if (cam.peerToken) {
+                            ensureCameraEntry(cam.peerToken, cam.deviceName);
                         }
                     });
+                }
+                if (message.focusPeerToken && peers.has(message.focusPeerToken)) {
+                    setFocusedCamera(message.focusPeerToken);
                 }
                 return;
             }
 
-            const cameraId = message.fromDeviceId;
-            if (!cameraId) return;
+            const peerToken = message.fromPeerToken;
+            if (!peerToken) return;
 
             if (message.type === 'camera_ready') {
-                console.log("새 카메라 접속 감지:", cameraId, message.deviceName);
-                ensureCameraEntry(cameraId, message.deviceName);
-                // 이 특정 카메라에게만 뷰어 준비 신호를 보내 Offer 요청
+                ensureCameraEntry(peerToken, message.deviceName);
                 sendSignal({
                     type: "viewer_ready",
-                    targetDeviceId: cameraId
+                    targetPeerToken: peerToken
                 });
             } else if (message.type === 'offer') {
-                console.log("카메라로부터 Offer 수신:", cameraId);
-                const entry = initPeerConnection(cameraId, message.deviceName);
+                const entry = initPeerConnection(peerToken, message.deviceName);
                 await entry.pc.setRemoteDescription(new RTCSessionDescription(message.sdp));
                 await flushPendingCandidates(entry);
 
@@ -434,50 +389,46 @@ document.addEventListener("DOMContentLoaded", function () {
 
                 sendSignal({
                     type: "answer",
-                    targetDeviceId: cameraId,
+                    targetPeerToken: peerToken,
                     sdp: entry.pc.localDescription
                 });
             } else if (message.type === 'answer') {
-                console.log("카메라로부터 재협상 Answer 수신:", cameraId);
-                const entry = peers.get(cameraId);
+                const entry = peers.get(peerToken);
                 if (entry && entry.pc) {
                     await entry.pc.setRemoteDescription(new RTCSessionDescription(message.sdp));
                     await flushPendingCandidates(entry);
                 }
             } else if (message.type === 'candidate') {
-                const entry = peers.get(cameraId);
+                const entry = peers.get(peerToken);
                 if (entry && entry.pc && entry.pc.remoteDescription) {
                     try {
                         await entry.pc.addIceCandidate(new RTCIceCandidate(message.candidate));
-                    } catch (err) {
-                        console.error(`ICE Candidate 추가 실패 (${cameraId}):`, err);
+                    } catch (_) {
                     }
                 } else if (entry) {
                     entry.pendingCandidates.push(message.candidate);
                 }
             } else if (message.type === 'camera_disconnected') {
-                console.log("카메라 송출 종료:", cameraId);
-                removeCamera(cameraId);
+                removeCamera(peerToken);
             }
         };
 
         signalingSocket.onclose = () => {
-            console.log("WebSocket disconnected.");
             statusBadge.className = 'status-badge disconnected';
             statusBadge.innerHTML = '<i class="fa-solid fa-circle-exclamation"></i> 서버 연결 끊김';
         };
     }
 
-    // 5. 전체 분할 보기 버튼
+    // 4. 전체 분할 보기 버튼
     if (btnShowAll) {
         btnShowAll.addEventListener("click", () => {
             setFocusedCamera(null);
         });
     }
 
-    // 6. 전체 종료 버튼
+    // 5. 전체 종료 버튼
     if (btnDisconnect) {
-        btnDisconnect.addEventListener("click", function() {
+        btnDisconnect.addEventListener("click", function () {
             closeAllPeers();
             if (signalingSocket) signalingSocket.close();
             window.location.href = '/';
@@ -485,12 +436,17 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     // 페이지 이탈 시 정리
-    window.addEventListener("beforeunload", function() {
+    window.addEventListener("beforeunload", function () {
         closeAllPeers();
         if (signalingSocket) signalingSocket.close();
     });
 
-    // 페이지 시작 시 시그널링 서버 연결
-    connectSignalingServer();
+    // 서버 세션에서 WebRTC 설정 로드 후 시그널링 연결
+    loadSessionConfig()
+        .then((ok) => {
+            if (ok) connectSignalingServer();
+        })
+        .catch(() => {
+            connectSignalingServer();
+        });
 });
-

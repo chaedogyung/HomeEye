@@ -1,0 +1,84 @@
+package com.homeEye.service;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Map;
+
+/**
+ * 브라우저가 내부 데이터 서버(:8081)에 직접 접근하거나 JWT를 보유하지 않도록
+ * HomeEye 백엔드에서 HomeEyeData API를 대신 호출하는 내부 클라이언트입니다.
+ */
+@Service
+public class DataApiClient {
+
+    private final String baseUrl;
+    private final HttpClient httpClient;
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    public record ApiResult(int statusCode, String body) {
+        public boolean isOk() {
+            return statusCode >= 200 && statusCode < 300;
+        }
+    }
+
+    public DataApiClient(@Value("${homeeye.data-api.url}") String baseUrl) {
+        this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+        this.httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(5))
+                .build();
+    }
+
+    public ApiResult postPublic(String path, Object payload) {
+        return sendPost(path, null, payload);
+    }
+
+    public ApiResult postAuthorized(String path, String jwtToken, Object payload) {
+        return sendPost(path, jwtToken, payload);
+    }
+
+    public String fetchDeviceName(String jwtToken, String deviceId) {
+        try {
+            ApiResult res = postAuthorized("/api/devices/check", jwtToken, Map.of("deviceId", deviceId));
+            if (res.isOk() && res.body() != null && !res.body().isBlank()) {
+                JsonNode node = objectMapper.readTree(res.body());
+                if (node.hasNonNull("deviceName") && !node.get("deviceName").asText().isBlank()) {
+                    return node.get("deviceName").asText();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "카메라";
+    }
+
+    private ApiResult sendPost(String path, String jwtToken, Object payload) {
+        try {
+            String json = payload == null ? "{}" : objectMapper.writeValueAsString(payload);
+            HttpRequest.Builder builder = HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl + path))
+                    .timeout(Duration.ofSeconds(10))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8));
+
+            if (jwtToken != null && !jwtToken.isBlank()) {
+                builder.header("Authorization", "Bearer " + jwtToken);
+            }
+
+            HttpResponse<String> response = httpClient.send(
+                    builder.build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)
+            );
+            return new ApiResult(response.statusCode(), response.body());
+        } catch (Exception e) {
+            return new ApiResult(502, "데이터 서버 연결에 실패했습니다.");
+        }
+    }
+}

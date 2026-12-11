@@ -1,54 +1,65 @@
 package com.homeEye.controller;
 
+import com.homeEye.security.SessionKeys;
+import jakarta.servlet.http.HttpSession;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.GetMapping;
 
 @Controller
 public class HomeEyeController {
 
+    private boolean isAuthenticated(HttpSession session) {
+        if (session == null) return false;
+        Object jwt = session.getAttribute(SessionKeys.JWT_TOKEN);
+        return jwt instanceof String s && !s.isBlank();
+    }
+
     /**
      * 루트 URL ("/") 접속 시 메인 홈 화면 (index.html)을 보여줍니다.
      */
     @GetMapping("/")
     public String home() {
-        // 뷰 리졸버(View Resolver)가 src/main/resources/templates/ 폴더 내의 index.html을 찾아
-        // 렌더링합니다.
         return "index";
     }
 
     /**
-     * '카메라로 사용하기' 버튼 클릭 시 이동할 페이지
+     * 카메라 송출 화면 (서버 세션 인증 필수)
      */
     @GetMapping("/camera")
-    public String cameraMode() {
-        // 추후 templates/camera.html 파일을 만들어야 합니다.
+    public String cameraMode(HttpSession session) {
+        if (!isAuthenticated(session)) {
+            return "redirect:/login";
+        }
         return "camera";
     }
 
     /**
-     * 'CCTV 모니터링하기' 버튼 클릭 시 이동할 페이지
+     * CCTV 멀티뷰 화면 (서버 세션 인증 필수)
      */
     @GetMapping("/viewer")
-    public String viewerMode() {
-        // 추후 templates/viewer.html 파일을 만들어야 합니다.
+    public String viewerMode(HttpSession session) {
+        if (!isAuthenticated(session)) {
+            return "redirect:/login";
+        }
         return "viewer";
     }
 
     /**
-     * '계정 연동 및 설정' 버튼 클릭 시 이동할 페이지
+     * 로그인 / 회원가입 화면
      */
     @GetMapping("/login")
     public String loginPage() {
-        // 추후 templates/login.html 파일을 만들어야 합니다.
         return "login";
     }
 
     /**
-     * '현재 기기를 카메라로 등록' 버튼 클릭 시 이동할 기기 추가 화면
+     * 카메라 기기 추가 화면 (서버 세션 인증 필수)
      */
     @GetMapping("/add-camera")
-    public String addCameraPage() {
+    public String addCameraPage(HttpSession session) {
+        if (!isAuthenticated(session)) {
+            return "redirect:/login";
+        }
         return "add-camera";
     }
-
-}
+}
