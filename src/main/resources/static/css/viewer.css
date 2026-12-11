@@ -6,7 +6,7 @@
 }
 
 body {
-    background-color: #000000;
+    background-color: #0b0d12;
     color: #ffffff;
     display: flex;
     justify-content: center;
@@ -17,87 +17,284 @@ body {
 
 .app-container {
     width: 100%;
-    max-width: 480px;
+    max-width: 1280px;
     height: 100vh;
     display: flex;
     flex-direction: column;
     position: relative;
+    background-color: #111318;
 }
 
-/* 상단 네비게이션바 (오버레이) */
+/* 상단 네비게이션바 */
 .top-nav {
-    position: absolute;
-    top: 0;
+    flex-shrink: 0;
     width: 100%;
-    padding: 20px;
+    padding: 14px 18px;
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 12px;
     z-index: 10;
-    background: linear-gradient(to bottom, rgba(0,0,0,0.8) 0%, rgba(0,0,0,0) 100%);
+    background-color: #161922;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .back-btn {
     color: #ffffff;
-    font-size: 1.5rem;
+    font-size: 1.35rem;
     text-decoration: none;
-    text-shadow: 0 2px 4px rgba(0,0,0,0.5);
-    transition: color 0.3s;
+    transition: color 0.2s;
+    display: flex;
+    align-items: center;
 }
 
 .back-btn:hover {
     color: #3b82f6;
 }
 
+.nav-title {
+    font-size: 1rem;
+    font-weight: 700;
+    color: #f3f4f6;
+    letter-spacing: 0.3px;
+}
+
 .status-badge {
-    background-color: rgba(34, 197, 94, 0.8); /* 뷰어는 초록색 (연결됨) */
+    background-color: rgba(34, 197, 94, 0.85);
     color: white;
     padding: 5px 12px;
     border-radius: 20px;
-    font-size: 0.8rem;
+    font-size: 0.78rem;
     font-weight: 700;
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
+    white-space: nowrap;
 }
 
 .status-badge.connecting {
-    background-color: rgba(245, 158, 11, 0.8); /* 주황색 (연결중) */
+    background-color: rgba(245, 158, 11, 0.85);
     animation: pulse 2s infinite;
+}
+
+.status-badge.disconnected {
+    background-color: rgba(239, 68, 68, 0.85);
 }
 
 @keyframes pulse {
     0% { opacity: 1; }
-    50% { opacity: 0.6; }
+    50% { opacity: 0.65; }
     100% { opacity: 1; }
 }
 
 /* 카메라 영상 출력 영역 */
 .video-container {
-    flex-grow: 1;
+    flex: 1;
+    min-height: 0;
     display: flex;
     justify-content: center;
     align-items: center;
-    background-color: #111;
+    background-color: #0b0d12;
     position: relative;
+    overflow: hidden;
+    padding: 8px;
 }
 
-#remoteFeed {
+/* 멀티뷰 그리드 */
+.camera-grid {
+    width: 100%;
+    height: 100%;
+    display: grid;
+    gap: 8px;
+    grid-template-columns: 1fr;
+    grid-auto-rows: 1fr;
+}
+
+/* 1대: 전체 화면 */
+.camera-grid[data-count="1"] {
+    grid-template-columns: 1fr;
+    grid-template-rows: 1fr;
+}
+
+/* 2대: 모바일 세로 분할(위/아래), 넓은 화면 가로 분할(좌/우) */
+.camera-grid[data-count="2"] {
+    grid-template-columns: 1fr;
+    grid-template-rows: 1fr 1fr;
+}
+
+@media (min-width: 720px) {
+    .camera-grid[data-count="2"] {
+        grid-template-columns: 1fr 1fr;
+        grid-template-rows: 1fr;
+    }
+}
+
+/* 3~4대: 2x2 분할 */
+.camera-grid[data-count="3"],
+.camera-grid[data-count="4"] {
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: 1fr 1fr;
+}
+
+/* 5대 이상: 반응형 스크롤 그리드 */
+.camera-grid[data-count="many"] {
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    grid-auto-rows: minmax(200px, 1fr);
+    overflow-y: auto;
+}
+
+/* 단일 카메라 확대 모드 */
+.camera-grid.focused-mode {
+    grid-template-columns: 1fr !important;
+    grid-template-rows: 1fr !important;
+    overflow: hidden;
+}
+
+.camera-grid.focused-mode .camera-card:not(.focused) {
+    display: none;
+}
+
+/* 개별 카메라 카드 */
+.camera-card {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    background-color: #161922;
+    border-radius: 12px;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.camera-card video {
     width: 100%;
     height: 100%;
     object-fit: cover;
+    background-color: #000;
+    display: block;
+}
+
+.camera-card.focused video {
+    object-fit: contain;
+}
+
+/* 카드 상단 오버레이 (카메라 이름 + 확대 버튼) */
+.card-header {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    padding: 10px 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: linear-gradient(to bottom, rgba(0, 0, 0, 0.78) 0%, rgba(0, 0, 0, 0) 100%);
+    z-index: 3;
+}
+
+.camera-label {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: #ffffff;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.live-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background-color: #f59e0b;
+    flex-shrink: 0;
+}
+
+.live-dot.connected {
+    background-color: #22c55e;
+    box-shadow: 0 0 8px rgba(34, 197, 94, 0.8);
+}
+
+.live-dot.error {
+    background-color: #ef4444;
+}
+
+.card-state-text {
+    font-size: 0.72rem;
+    font-weight: 500;
+    color: #d1d5db;
+    background: rgba(0, 0, 0, 0.45);
+    padding: 2px 7px;
+    border-radius: 10px;
+}
+
+/* 카드 하단 컨트롤 (음소거 / 마이크 / 확대) */
+.card-controls {
+    position: absolute;
+    bottom: 10px;
+    right: 10px;
+    display: flex;
+    gap: 8px;
+    z-index: 3;
+}
+
+.card-icon-btn {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    background-color: rgba(0, 0, 0, 0.55);
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.9rem;
+    cursor: pointer;
+    backdrop-filter: blur(4px);
+    transition: all 0.2s;
+}
+
+.card-icon-btn:hover {
+    background-color: rgba(59, 130, 246, 0.75);
+}
+
+.card-icon-btn.active {
+    background-color: rgba(34, 197, 94, 0.85);
+    border-color: #22c55e;
+}
+
+/* 카드 로딩 표시 */
+.card-loading {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    background: rgba(17, 19, 24, 0.85);
+    color: #cbd5e1;
+    font-size: 0.85rem;
+    z-index: 2;
 }
 
 /* 안내/오류 메시지 표시 영역 */
 .info-message {
     position: absolute;
     text-align: center;
-    padding: 20px;
+    padding: 24px;
     color: #fff;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 15px;
+    gap: 14px;
+    max-width: 360px;
 }
 
 .info-message i {
@@ -109,9 +306,15 @@ body {
     border: 4px solid rgba(255, 255, 255, 0.2);
     border-top: 4px solid #3b82f6;
     border-radius: 50%;
-    width: 40px;
-    height: 40px;
+    width: 38px;
+    height: 38px;
     animation: spin 1s linear infinite;
+}
+
+.loader.small {
+    width: 28px;
+    height: 28px;
+    border-width: 3px;
 }
 
 @keyframes spin {
@@ -119,39 +322,59 @@ body {
     100% { transform: rotate(360deg); }
 }
 
-/* 하단 컨트롤 영역 (오버레이) */
+/* 하단 공용 컨트롤 바 */
 .controls {
-    position: absolute;
-    bottom: 0;
+    flex-shrink: 0;
     width: 100%;
-    padding: 30px 20px;
+    padding: 12px 18px;
     display: flex;
     justify-content: center;
-    gap: 20px;
-    background: linear-gradient(to top, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0) 100%);
+    align-items: center;
+    gap: 16px;
+    background-color: #161922;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .control-btn {
-    background-color: rgba(255, 255, 255, 0.2);
-    border: 1px solid rgba(255, 255, 255, 0.4);
+    background-color: rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(255, 255, 255, 0.28);
     color: white;
-    width: 60px;
-    height: 60px;
+    width: 50px;
+    height: 50px;
     border-radius: 50%;
     display: flex;
     justify-content: center;
     align-items: center;
-    font-size: 1.5rem;
+    font-size: 1.25rem;
     cursor: pointer;
-    backdrop-filter: blur(5px);
-    transition: all 0.3s;
+    transition: all 0.2s;
 }
 
 .control-btn:hover {
-    background-color: rgba(255, 255, 255, 0.3);
+    background-color: rgba(255, 255, 255, 0.24);
     transform: scale(1.05);
+}
+
+.control-pill {
+    background-color: #2563eb;
+    border: none;
+    color: white;
+    padding: 10px 16px;
+    border-radius: 24px;
+    font-size: 0.9rem;
+    font-weight: 700;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    transition: background-color 0.2s;
+}
+
+.control-pill:hover {
+    background-color: #1d4ed8;
 }
 
 .btn-disconnect {
     color: #ff4757;
 }
+

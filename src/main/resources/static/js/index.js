@@ -178,7 +178,7 @@ document.addEventListener("DOMContentLoaded", function () {
                         connectBtn.innerText = 'CCTV 접속';
                         connectBtn.style = 'padding: 8px 12px; border: none; border-radius: 5px; background: #3b82f6; color: white; cursor: pointer; font-weight: bold;';
                         connectBtn.onclick = () => {
-                            window.location.href = '/viewer';
+                            window.location.href = '/viewer?cameraId=' + encodeURIComponent(device.deviceId);
                         };
                         item.appendChild(connectBtn);
                     }

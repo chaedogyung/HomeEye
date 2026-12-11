@@ -16,30 +16,35 @@
 <body>
 
 <div class="app-container">
-    
+
     <!-- 상단 네비게이션 -->
     <div class="top-nav">
-        <a th:href="@{/}" class="back-btn" title="메인으로 돌아가기" id="btnBack"><i class="fa-solid fa-arrow-left"></i></a>
+        <a th:href="@{/}" class="back-btn" title="메인으로 돌아가기" id="btnBack">
+            <i class="fa-solid fa-arrow-left"></i>
+        </a>
+        <div class="nav-title">HomeEye 멀티뷰</div>
         <div class="status-badge connecting" id="statusBadge">
             <i class="fa-solid fa-circle-notch fa-spin"></i> 연결 대기중
         </div>
     </div>
 
-    <!-- 비디오 스트리밍 영역 -->
+    <!-- 다중 카메라 스트리밍 영역 (분할 화면 그리드) -->
     <div class="video-container">
-        <video id="remoteFeed" autoplay playsinline></video>
-        
+        <div class="camera-grid" id="cameraGrid" style="display: none;"></div>
+
         <div class="info-message" id="infoMessage">
             <div class="loader" id="loader"></div>
             <h3 id="infoText">CCTV 카메라 연결을 기다리는 중...</h3>
-            <p style="margin-top: 10px; font-size: 0.9rem; color: #ccc;">다른 기기에서 '카메라로 사용하기'를 실행해 주세요.</p>
+            <p style="margin-top: 8px; font-size: 0.9rem; color: #aaa;">
+                같은 계정의 다른 기기에서 '카메라 송출'을 시작하면 화면이 자동으로 분할 표시됩니다.
+            </p>
         </div>
     </div>
 
-    <!-- 하단 컨트롤 -->
-    <div class="controls" style="display: none;" id="controlsArea">
-        <button class="control-btn" id="btnMic" title="마이크 (말하기)">
-            <i class="fa-solid fa-microphone-slash"></i>
+    <!-- 하단 공용 컨트롤 -->
+    <div class="controls" id="controlsArea">
+        <button class="control-pill" id="btnShowAll" style="display: none;" title="전체 분할 화면으로 보기">
+            <i class="fa-solid fa-table-cells-large"></i> 전체 분할 보기
         </button>
         <button class="control-btn btn-disconnect" id="btnDisconnect" title="연결 종료">
             <i class="fa-solid fa-phone-slash"></i>
@@ -53,3 +58,4 @@
 
 </body>
 </html>
+
