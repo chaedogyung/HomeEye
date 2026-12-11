@@ -8,6 +8,9 @@ document.addEventListener("DOMContentLoaded", function () {
         return; // 이하 로직 실행 중단
     }
 
+    // 이 화면을 벗어나 메인으로 돌아갔을 때 자동 진입이 다시 일어나지 않도록 표시
+    sessionStorage.setItem("skipAutoEnter", "1");
+
     // 2. HTML 요소 가져오기
     const videoElement = document.getElementById("cameraFeed");
     const errorMessage = document.getElementById("errorMessage");

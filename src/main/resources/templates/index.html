@@ -24,6 +24,21 @@
         <p class="app-subtitle">잠들어 있던 스마트폰, 우리 집의 든든한 눈이 되다</p>
     </div>
 
+    <!-- 이미 등록된 기기일 경우 표시되는 자동 진입 안내 -->
+    <div id="autoEnterBanner" style="display:none; padding: 18px; margin-bottom: 20px; border-radius: 12px; background: rgba(59,130,246,0.15); border: 1px solid #3b82f6; color: white; text-align: center;">
+        <div style="font-weight: bold; margin-bottom: 6px;">
+            <i class="fa-solid fa-circle-check" style="color:#22c55e;"></i>
+            <span id="autoEnterTitle">등록된 기기입니다</span>
+        </div>
+        <div style="font-size: 0.9rem; color: #ccc; margin-bottom: 12px;">
+            <span id="autoEnterCountdown">3</span>초 후 <span id="autoEnterTarget">송출 화면</span>으로 이동합니다
+        </div>
+        <div style="display: flex; gap: 10px; justify-content: center;">
+            <button id="btnAutoEnterNow" style="padding: 8px 14px; border: none; border-radius: 6px; background: #3b82f6; color: white; font-weight: bold; cursor: pointer;">바로 이동</button>
+            <button id="btnAutoEnterCancel" style="padding: 8px 14px; border: 1px solid #666; border-radius: 6px; background: transparent; color: #ddd; cursor: pointer;">취소</button>
+        </div>
+    </div>
+
     <!-- 모드 선택 버튼 (현재 기기 등록) -->
     <div class="action-buttons">
         <a href="#" class="btn btn-camera" id="btnCamera">

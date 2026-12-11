@@ -27,6 +27,111 @@ document.addEventListener("DOMContentLoaded", function () {
 
         const apiHost = 'http://' + window.location.hostname + ':8081';
 
+        // 현재 기기의 등록 정보 (등록 확인 API 결과)
+        let myDevice = null;
+
+        // 역할별 이동 경로
+        const ROLE_ROUTE = {
+            CAMERA:  { url: '/camera', label: '카메라 송출 화면' },
+            MONITOR: { url: '/viewer', label: 'CCTV 뷰어 화면' }
+        };
+
+        // 송출/뷰어 화면에서 메인으로 돌아온 경우 자동 이동을 1회 건너뜁니다. (무한 리다이렉트 방지)
+        const skipAutoEnter = sessionStorage.getItem("skipAutoEnter") === "1";
+        sessionStorage.removeItem("skipAutoEnter");
+
+        // ===== 1. 현재 기기가 이 계정에 이미 등록되어 있는지 확인 =====
+        fetch(apiHost + '/api/devices/' + encodeURIComponent(deviceId), {
+            method: 'GET',
+            headers: { 'Authorization': 'Bearer ' + token }
+        }).then(res => {
+            if (res.ok) return res.json();
+            if (res.status === 404) return null; // 미등록 기기
+            throw new Error("Failed to check device (" + res.status + ")");
+        }).then(device => {
+            myDevice = device;
+            if (!device || !ROLE_ROUTE[device.deviceRole]) return;
+
+            updateActionButtons(device);
+
+            if (!skipAutoEnter) {
+                showAutoEnterBanner(device);
+            }
+        }).catch(err => console.error(err));
+
+        // 이미 등록된 기기일 경우 "현재 기기를 ~로 등록" 문구를 역할에 맞는 이름으로 교체
+        function updateActionButtons(device) {
+            const setButtonText = (btn, title, desc) => {
+                if (!btn) return;
+                const titleEl = btn.querySelector(".btn-title");
+                const descEl = btn.querySelector(".btn-desc");
+                if (titleEl) titleEl.textContent = title;
+                if (descEl) descEl.textContent = desc;
+            };
+
+            if (device.deviceRole === 'CAMERA') {
+                setButtonText(
+                    btnCamera,
+                    '카메라 송출 시작',
+                    `등록된 카메라(${device.deviceName})로 바로 영상을 송출합니다`
+                );
+                setButtonText(
+                    btnViewer,
+                    '뷰어로 역할 변경',
+                    '이 기기를 뷰어로 변경하여 CCTV 화면을 확인합니다'
+                );
+            } else if (device.deviceRole === 'MONITOR') {
+                setButtonText(
+                    btnCamera,
+                    '카메라로 역할 변경',
+                    '이 기기를 카메라로 변경하여 CCTV로 사용합니다'
+                );
+                setButtonText(
+                    btnViewer,
+                    'CCTV 화면 보기',
+                    `등록된 뷰어(${device.deviceName})로 바로 CCTV 화면을 확인합니다`
+                );
+            }
+        }
+
+        // 등록된 기기 → 카운트다운 후 송출(또는 뷰어) 화면으로 자동 이동
+        function showAutoEnterBanner(device) {
+            const route = ROLE_ROUTE[device.deviceRole];
+            const banner = document.getElementById("autoEnterBanner");
+            const countdownEl = document.getElementById("autoEnterCountdown");
+            const btnNow = document.getElementById("btnAutoEnterNow");
+            const btnCancel = document.getElementById("btnAutoEnterCancel");
+            if (!banner) {
+                window.location.href = route.url;
+                return;
+            }
+
+            document.getElementById("autoEnterTitle").innerText =
+                `'${device.deviceName}' 은(는) 이미 등록된 기기입니다`;
+            document.getElementById("autoEnterTarget").innerText = route.label;
+            banner.style.display = 'block';
+
+            let remaining = 3;
+            countdownEl.innerText = remaining;
+            const timer = setInterval(() => {
+                remaining--;
+                countdownEl.innerText = remaining;
+                if (remaining <= 0) {
+                    clearInterval(timer);
+                    window.location.href = route.url;
+                }
+            }, 1000);
+
+            btnNow.onclick = () => {
+                clearInterval(timer);
+                window.location.href = route.url;
+            };
+            btnCancel.onclick = () => {
+                clearInterval(timer);
+                banner.style.display = 'none';
+            };
+        }
+
         // 기기 목록 불러오기
         fetch(apiHost + '/api/devices', {
             method: 'GET',
@@ -57,8 +162,18 @@ document.addEventListener("DOMContentLoaded", function () {
                         </div>
                     `;
                     
-                    // 카메라일 경우 접속 버튼 추가
-                    if (device.deviceRole === 'CAMERA' && !isCurrent) {
+                    // 현재 기기: 등록된 역할 화면으로 바로 이동하는 버튼
+                    if (isCurrent && ROLE_ROUTE[device.deviceRole]) {
+                        const enterBtn = document.createElement('button');
+                        enterBtn.innerText = device.deviceRole === 'CAMERA' ? '송출 시작' : '뷰어 열기';
+                        enterBtn.style = 'padding: 8px 12px; border: none; border-radius: 5px; background: #22c55e; color: white; cursor: pointer; font-weight: bold;';
+                        enterBtn.onclick = () => {
+                            window.location.href = ROLE_ROUTE[device.deviceRole].url;
+                        };
+                        item.appendChild(enterBtn);
+                    }
+                    // 다른 카메라일 경우 접속 버튼 추가
+                    else if (device.deviceRole === 'CAMERA') {
                         const connectBtn = document.createElement('button');
                         connectBtn.innerText = 'CCTV 접속';
                         connectBtn.style = 'padding: 8px 12px; border: none; border-radius: 5px; background: #3b82f6; color: white; cursor: pointer; font-weight: bold;';
@@ -73,18 +188,26 @@ document.addEventListener("DOMContentLoaded", function () {
             }
         }).catch(err => console.error(err));
 
-        // 카메라로 등록 (기기 추가 화면으로 이동)
+        // 카메라로 등록 (이미 카메라로 등록된 기기면 바로 송출 화면, 아니면 기기 추가 화면으로 이동)
         if (btnCamera) {
             btnCamera.addEventListener("click", function(e) {
                 e.preventDefault();
+                if (myDevice && myDevice.deviceRole === 'CAMERA') {
+                    window.location.href = '/camera';
+                    return;
+                }
                 window.location.href = '/add-camera';
             });
         }
         
-        // 뷰어로 등록
+        // 뷰어로 등록 (이미 뷰어로 등록된 기기면 이름 입력 없이 바로 뷰어 화면으로 이동)
         if (btnViewer) {
             btnViewer.addEventListener("click", function(e) {
                 e.preventDefault();
+                if (myDevice && myDevice.deviceRole === 'MONITOR') {
+                    window.location.href = '/viewer';
+                    return;
+                }
                 registerDevice(apiHost, "MONITOR", "/viewer");
             });
         }
