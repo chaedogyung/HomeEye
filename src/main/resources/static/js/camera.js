@@ -14,9 +14,14 @@ document.addEventListener("DOMContentLoaded", function () {
     // 2. HTML 요소 가져오기
     const videoElement = document.getElementById("cameraFeed");
     const errorMessage = document.getElementById("errorMessage");
+    const errorTitle = document.getElementById("errorTitle");
+    const errorDetail = document.getElementById("errorDetail");
     const statusBadge = document.getElementById("statusBadge");
     const btnSwitchCamera = document.getElementById("btnSwitchCamera");
     const btnStopCamera = document.getElementById("btnStopCamera");
+    const btnRetryCamera = document.getElementById("btnRetryCamera");
+    const btnScreenShare = document.getElementById("btnScreenShare");
+    const btnTestStream = document.getElementById("btnTestStream");
 
     function generateUUID() {
         return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
@@ -34,6 +39,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
     let deviceName = "카메라";
     let currentStream = null;
+    let testStreamTimer = null;
     let useFrontCamera = true; // 기본은 전면 카메라 (테스트용)
 
     // WebRTC & WebSocket 관련 변수 (뷰어별 1:1 PeerConnection 관리)
@@ -269,53 +275,23 @@ document.addEventListener("DOMContentLoaded", function () {
         });
     }
 
-    // 6. 카메라 스트림 시작 함수
-    async function startCamera() {
+    function stopTestStreamLoop() {
+        if (testStreamTimer) {
+            clearInterval(testStreamTimer);
+            testStreamTimer = null;
+        }
+    }
+
+    // 확보한 스트림(실제 카메라 / 화면 공유 / 테스트 영상)을 화면 및 WebRTC에 적용
+    function applyStream(newStream, badgeLabel) {
         const prevStream = currentStream;
-
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-            alert("카메라 접근 불가: 현재 환경(HTTP)에서는 보안 정책상 카메라를 켤 수 없습니다.\n\n해결 방법: PC는 localhost로 접속하시고, 스마트폰은 ngrok 등의 HTTPS 터널링을 이용하거나 크롬 브라우저 설정(chrome://flags/#unsafely-treat-insecure-origin-as-secure)에서 현재 IP를 안전한 사이트로 추가해 주세요.");
-            videoElement.style.display = 'none';
-            statusBadge.style.display = 'none';
-            errorMessage.style.display = 'block';
-            errorMessage.innerHTML = "보안 환경(HTTPS)이 아니어서 카메라가 차단되었습니다.";
-            return;
-        }
-
-        const constraints = {
-            video: {
-                facingMode: useFrontCamera ? "user" : "environment",
-                width: { ideal: 1280 },
-                height: { ideal: 720 }
-            },
-            audio: true
-        };
-
-        let newStream = null;
-        try {
-            newStream = await navigator.mediaDevices.getUserMedia(constraints);
-        } catch (error) {
-            console.error("카메라 접근 오류:", error);
-            try {
-                console.log("기본 설정으로 카메라 재시도 중...");
-                newStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
-            } catch (fallbackError) {
-                console.error("기본 설정 카메라 재시도 실패:", fallbackError);
-                videoElement.style.display = 'none';
-                statusBadge.style.display = 'none';
-                errorMessage.style.display = 'block';
-                errorMessage.innerHTML = "카메라를 켤 수 없습니다. 권한을 허용했는지 확인하거나 다른 기기를 사용해주세요.";
-                return;
-            }
-        }
-
         currentStream = newStream;
         videoElement.srcObject = currentStream;
 
         errorMessage.style.display = 'none';
         videoElement.style.display = 'block';
         statusBadge.style.display = 'flex';
-        statusBadge.innerHTML = '<i class="fa-solid fa-circle" style="color:red;"></i> 송출 중';
+        statusBadge.innerHTML = `<i class="fa-solid fa-circle" style="color:red;"></i> ${badgeLabel}`;
 
         if (peerConnections.size > 0) {
             replaceTracksForAllPeers(currentStream);
@@ -325,11 +301,232 @@ document.addEventListener("DOMContentLoaded", function () {
             prevStream.getTracks().forEach(track => track.stop());
         }
 
-        console.log("카메라 스트리밍이 정상적으로 시작되었습니다.");
-
         if (!signalingSocket || signalingSocket.readyState !== WebSocket.OPEN) {
             connectSignalingServer();
         }
+    }
+
+    function showCameraError(title, detail) {
+        videoElement.style.display = 'none';
+        statusBadge.style.display = 'none';
+        if (errorTitle) errorTitle.textContent = title;
+        if (errorDetail) errorDetail.textContent = detail;
+        if (btnScreenShare) {
+            const canScreenShare = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+            btnScreenShare.style.display = canScreenShare ? 'flex' : 'none';
+        }
+        errorMessage.style.display = 'flex';
+    }
+
+    function describeCameraError(err) {
+        const name = err && err.name ? err.name : 'UnknownError';
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+            return {
+                title: '카메라 권한이 차단되었습니다',
+                detail: '브라우저 주소창 왼쪽 설정에서 카메라를 [허용]으로 변경하거나,\nWindows [설정 > 개인 정보 및 보안 > 카메라] 권한을 확인해 주세요.\n(사내 PC 등에서 웹캠이 막혀 있다면 아래 대체 송출을 사용하세요.)'
+            };
+        }
+        if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+            return {
+                title: '연결된 카메라를 찾을 수 없습니다',
+                detail: '이 기기에 사용 가능한 웹캠이 연결되어 있지 않습니다.\n아래 [PC 화면 공유] 또는 [테스트 가상 영상]으로 송출할 수 있습니다.'
+            };
+        }
+        if (name === 'NotReadableError' || name === 'TrackStartError') {
+            return {
+                title: '카메라가 다른 프로그램에서 사용 중입니다',
+                detail: 'Zoom, Teams 또는 다른 브라우저 탭에서 카메라를 점유 중인지 확인 후 다시 시도해 주세요.'
+            };
+        }
+        return {
+            title: '카메라를 켤 수 없습니다',
+            detail: `오류 코드: ${name}\n카메라 권한 및 연결 상태를 확인하거나 아래 대체 송출 방식을 사용해 주세요.`
+        };
+    }
+
+    // 6. 카메라 스트림 시작 함수 (마이크 없는 PC를 위해 audio: false 폴백까지 순차 시도)
+    async function startCamera() {
+        stopTestStreamLoop();
+
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            showCameraError(
+                '보안 환경(HTTPS / localhost)이 필요합니다',
+                'HTTP IP 주소에서는 브라우저 보안 정책상 카메라 접근이 차단됩니다.\nPC는 localhost로 접속하거나 HTTPS를 사용해 주세요.\n(테스트가 필요하다면 아래 [테스트 가상 영상 송출]을 사용할 수 있습니다.)'
+            );
+            return;
+        }
+
+        const attempts = [
+            {
+                label: '송출 중',
+                constraints: {
+                    video: {
+                        facingMode: useFrontCamera ? "user" : "environment",
+                        width: { ideal: 1280 },
+                        height: { ideal: 720 }
+                    },
+                    audio: true
+                }
+            },
+            {
+                label: '송출 중',
+                constraints: { video: true, audio: true }
+            },
+            {
+                label: '송출 중 (무음)',
+                constraints: {
+                    video: {
+                        facingMode: useFrontCamera ? "user" : "environment",
+                        width: { ideal: 1280 },
+                        height: { ideal: 720 }
+                    },
+                    audio: false
+                }
+            },
+            {
+                label: '송출 중 (무음)',
+                constraints: { video: true, audio: false }
+            }
+        ];
+
+        let newStream = null;
+        let badgeLabel = '송출 중';
+        let lastError = null;
+
+        for (const attempt of attempts) {
+            try {
+                newStream = await navigator.mediaDevices.getUserMedia(attempt.constraints);
+                badgeLabel = attempt.label;
+                break;
+            } catch (err) {
+                lastError = err;
+                console.warn("카메라 요청 실패, 다음 폴백 시도:", attempt.constraints, err.name);
+            }
+        }
+
+        if (!newStream) {
+            console.error("모든 카메라 접근 시도 실패:", lastError);
+            const info = describeCameraError(lastError);
+            showCameraError(info.title, info.detail);
+            return;
+        }
+
+        applyStream(newStream, badgeLabel);
+        console.log("카메라 스트리밍 시작됨:", badgeLabel);
+    }
+
+    // 대체 송출 1: PC 화면 공유 스트림
+    async function startScreenShare() {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+            alert("현재 브라우저 환경에서는 화면 공유를 지원하지 않습니다.");
+            return;
+        }
+        stopTestStreamLoop();
+        try {
+            const screenStream = await navigator.mediaDevices.getDisplayMedia({
+                video: true,
+                audio: false
+            });
+            const videoTrack = screenStream.getVideoTracks()[0];
+            if (videoTrack) {
+                videoTrack.onended = () => {
+                    showCameraError(
+                        '화면 공유가 종료되었습니다',
+                        '다시 송출하려면 아래 버튼을 선택해 주세요.'
+                    );
+                };
+            }
+            applyStream(screenStream, '화면 공유 송출 중');
+        } catch (err) {
+            console.error("화면 공유 실패:", err);
+            if (err && err.name !== 'AbortError' && err.name !== 'NotAllowedError') {
+                alert("화면 공유를 시작할 수 없습니다: " + err.name);
+            }
+        }
+    }
+
+    // 대체 송출 2: 카메라/마이크 권한 없이 동작하는 가상 테스트 CCTV 영상 (Canvas captureStream)
+    function startTestCanvasStream() {
+        stopTestStreamLoop();
+
+        const canvas = document.createElement('canvas');
+        canvas.width = 640;
+        canvas.height = 360;
+        const ctx = canvas.getContext('2d');
+
+        if (!ctx || typeof canvas.captureStream !== 'function') {
+            alert("현재 브라우저에서는 가상 테스트 영상 송출을 지원하지 않습니다.");
+            return;
+        }
+
+        let tick = 0;
+        const drawFrame = () => {
+            tick++;
+            // 배경
+            ctx.fillStyle = '#0f172a';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // 그리드 선
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+            ctx.lineWidth = 1;
+            for (let x = 0; x < canvas.width; x += 40) {
+                ctx.beginPath();
+                ctx.moveTo(x, 0);
+                ctx.lineTo(x, canvas.height);
+                ctx.stroke();
+            }
+            for (let y = 0; y < canvas.height; y += 40) {
+                ctx.beginPath();
+                ctx.moveTo(0, y);
+                ctx.lineTo(canvas.width, y);
+                ctx.stroke();
+            }
+
+            // 움직이는 테스트 바 (실시간 송출 확인용)
+            const barX = (tick * 6) % (canvas.width + 80) - 80;
+            ctx.fillStyle = 'rgba(59, 130, 246, 0.35)';
+            ctx.fillRect(barX, 0, 80, canvas.height);
+
+            // 상단 REC 표시
+            ctx.fillStyle = (Math.floor(tick / 8) % 2 === 0) ? '#ef4444' : '#7f1d1d';
+            ctx.beginPath();
+            ctx.arc(32, 32, 8, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 18px sans-serif';
+            ctx.fillText('TEST CAM  |  ' + deviceName, 50, 38);
+
+            // 중앙 실시간 시각
+            const now = new Date();
+            const timeStr = now.toLocaleTimeString('ko-KR', { hour12: false }) + '.' + String(now.getMilliseconds()).padStart(3, '0');
+            ctx.fillStyle = '#38bdf8';
+            ctx.font = 'bold 44px monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText(timeStr, canvas.width / 2, canvas.height / 2 + 10);
+
+            ctx.fillStyle = '#94a3b8';
+            ctx.font = '15px sans-serif';
+            ctx.fillText('가상 테스트 영상 송출 중 (PC 카메라 권한 대체)', canvas.width / 2, canvas.height / 2 + 48);
+            ctx.textAlign = 'left';
+        };
+
+        drawFrame();
+        testStreamTimer = setInterval(drawFrame, 100);
+
+        const canvasStream = canvas.captureStream(15);
+        applyStream(canvasStream, '테스트 영상 송출 중');
+    }
+
+    // 대체 송출 및 재시도 버튼 이벤트
+    if (btnRetryCamera) {
+        btnRetryCamera.addEventListener("click", () => startCamera());
+    }
+    if (btnScreenShare) {
+        btnScreenShare.addEventListener("click", () => startScreenShare());
+    }
+    if (btnTestStream) {
+        btnTestStream.addEventListener("click", () => startTestCanvasStream());
     }
 
     // 7. 카메라 전환 버튼
@@ -343,6 +540,7 @@ document.addEventListener("DOMContentLoaded", function () {
     // 8. 카메라 정지 버튼
     if (btnStopCamera) {
         btnStopCamera.addEventListener("click", function() {
+            stopTestStreamLoop();
             if (currentStream) {
                 currentStream.getTracks().forEach(track => track.stop());
                 videoElement.srcObject = null;
@@ -357,6 +555,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
     // 9. 페이지 이탈 시 정리
     window.addEventListener("beforeunload", function() {
+        stopTestStreamLoop();
         if (currentStream) {
             currentStream.getTracks().forEach(track => track.stop());
         }
@@ -369,4 +568,5 @@ document.addEventListener("DOMContentLoaded", function () {
         startCamera();
     });
 });
+
 

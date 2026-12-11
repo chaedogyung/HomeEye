@@ -12,7 +12,7 @@ body {
     color: #ffffff;
     display: flex;
     justify-content: center;
-    align-items: center;
+    align-items: stretch;
     min-height: 100vh;
 }
 
@@ -20,7 +20,8 @@ body {
 .app-container {
     width: 100%;
     max-width: 480px;
-    height: 100vh;
+    min-height: 100vh;
+    height: auto;
     background-color: #1a1a1a;
     display: flex;
     flex-direction: column;

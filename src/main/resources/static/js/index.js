@@ -154,14 +154,17 @@ document.addEventListener("DOMContentLoaded", function () {
                     const roleText = device.deviceRole === 'CAMERA' ? '카메라' : '뷰어';
                     
                     const item = document.createElement('div');
-                    item.style = 'padding: 15px; background: rgba(0,0,0,0.2); border-radius: 8px; color: white; display: flex; justify-content: space-between; align-items: center;';
+                    item.style = 'padding: 15px; background: rgba(0,0,0,0.2); border-radius: 8px; color: white; display: flex; justify-content: space-between; align-items: center; gap: 10px;';
                     item.innerHTML = `
-                        <div>
+                        <div style="min-width: 0; word-break: break-word;">
                             <div style="font-weight: bold; margin-bottom: 5px;">${icon} ${device.deviceName} ${isCurrent ? '(현재 기기)' : ''}</div>
                             <div style="font-size: 0.85rem; color: #ccc;">역할: ${roleText}</div>
                         </div>
                     `;
                     
+                    const btnGroup = document.createElement('div');
+                    btnGroup.style = 'display: flex; align-items: center; gap: 6px; flex-shrink: 0;';
+
                     // 현재 기기: 등록된 역할 화면으로 바로 이동하는 버튼
                     if (isCurrent && ROLE_ROUTE[device.deviceRole]) {
                         const enterBtn = document.createElement('button');
@@ -170,7 +173,7 @@ document.addEventListener("DOMContentLoaded", function () {
                         enterBtn.onclick = () => {
                             window.location.href = ROLE_ROUTE[device.deviceRole].url;
                         };
-                        item.appendChild(enterBtn);
+                        btnGroup.appendChild(enterBtn);
                     }
                     // 다른 카메라일 경우 접속 버튼 추가
                     else if (device.deviceRole === 'CAMERA') {
@@ -180,9 +183,18 @@ document.addEventListener("DOMContentLoaded", function () {
                         connectBtn.onclick = () => {
                             window.location.href = '/viewer?cameraId=' + encodeURIComponent(device.deviceId);
                         };
-                        item.appendChild(connectBtn);
+                        btnGroup.appendChild(connectBtn);
                     }
-                    
+
+                    // 기기 삭제(등록 해제) 버튼
+                    const deleteBtn = document.createElement('button');
+                    deleteBtn.innerHTML = '<i class="fa-solid fa-trash"></i>';
+                    deleteBtn.title = '기기 삭제';
+                    deleteBtn.style = 'padding: 8px 10px; border: 1px solid rgba(239,68,68,0.5); border-radius: 5px; background: rgba(239,68,68,0.15); color: #f87171; cursor: pointer;';
+                    deleteBtn.onclick = () => deleteDevice(apiHost, device);
+                    btnGroup.appendChild(deleteBtn);
+
+                    item.appendChild(btnGroup);
                     listContainer.appendChild(item);
                 });
             }
@@ -226,11 +238,10 @@ document.addEventListener("DOMContentLoaded", function () {
         if (btnViewer) btnViewer.addEventListener("click", requireLogin);
     }
 
-    function registerDevice(apiHost, role, redirectUrl) {
-        const deviceName = prompt("이 기기의 이름을 입력하세요 (예: 내 핸드폰, 거실 CCTV)", "새 기기");
-        if (!deviceName) return;
-        
-        fetch(apiHost + '/api/devices', {
+    let isRegistering = false;
+
+    async function submitDeviceRegistration(apiHost, deviceName, role, redirectUrl, forceReplace) {
+        const res = await fetch(apiHost + '/api/devices', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -239,13 +250,60 @@ document.addEventListener("DOMContentLoaded", function () {
             body: JSON.stringify({
                 deviceId: deviceId,
                 deviceName: deviceName,
-                deviceRole: role
+                deviceRole: role,
+                forceReplace: forceReplace
             })
-        }).then(res => {
+        });
+
+        if (res.ok) {
+            window.location.href = redirectUrl;
+            return;
+        }
+
+        const msg = await res.text();
+        if (res.status === 409 && !forceReplace) {
+            const shouldReplace = confirm(
+                msg + "\n\n기존 뷰어 등록을 해제하고 현재 기기를 뷰어로 등록하시겠습니까?"
+            );
+            if (shouldReplace) {
+                await submitDeviceRegistration(apiHost, deviceName, role, redirectUrl, true);
+            }
+            return;
+        }
+
+        alert(msg || "기기 등록에 실패했습니다.");
+    }
+
+    function registerDevice(apiHost, role, redirectUrl) {
+        if (isRegistering) return;
+        const input = prompt("이 기기의 이름을 입력하세요 (예: 내 핸드폰, 거실 CCTV)", "새 기기");
+        if (!input || !input.trim()) return;
+
+        isRegistering = true;
+        submitDeviceRegistration(apiHost, input.trim(), role, redirectUrl, false)
+            .catch(err => {
+                console.error(err);
+                alert("서버 연결 실패");
+            })
+            .finally(() => {
+                isRegistering = false;
+            });
+    }
+
+    function deleteDevice(apiHost, device) {
+        if (!confirm(`'${device.deviceName}' 기기를 목록에서 삭제하시겠습니까?`)) return;
+
+        fetch(apiHost + '/api/devices/' + encodeURIComponent(device.deviceId), {
+            method: 'DELETE',
+            headers: {
+                'Authorization': 'Bearer ' + token
+            }
+        }).then(async res => {
             if (res.ok) {
-                window.location.href = redirectUrl;
+                window.location.reload();
             } else {
-                alert("기기 등록에 실패했습니다.");
+                const msg = await res.text();
+                alert(msg || "기기 삭제에 실패했습니다.");
             }
         }).catch(err => {
             console.error(err);

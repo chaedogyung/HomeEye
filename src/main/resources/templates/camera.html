@@ -31,8 +31,19 @@
         
         <div class="error-message" id="errorMessage">
             <i class="fa-solid fa-video-slash"></i>
-            <h3>카메라를 켤 수 없습니다</h3>
-            <p style="margin-top: 10px; font-size: 0.9rem; color: #ccc;">카메라 권한을 허용해 주시거나 다른 기기를 사용해 주세요.</p>
+            <h3 id="errorTitle">카메라를 켤 수 없습니다</h3>
+            <p id="errorDetail" class="error-detail">카메라 권한을 허용해 주시거나 아래 대체 송출 방식을 사용해 주세요.</p>
+            <div class="fallback-actions">
+                <button type="button" class="fallback-btn primary" id="btnRetryCamera">
+                    <i class="fa-solid fa-rotate-right"></i> 카메라 다시 시도
+                </button>
+                <button type="button" class="fallback-btn" id="btnScreenShare">
+                    <i class="fa-solid fa-desktop"></i> PC 화면 공유로 송출
+                </button>
+                <button type="button" class="fallback-btn" id="btnTestStream">
+                    <i class="fa-solid fa-clapperboard"></i> 테스트 가상 영상 송출
+                </button>
+            </div>
         </div>
     </div>
 
