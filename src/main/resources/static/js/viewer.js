@@ -1,3 +1,12 @@
+/**
+ * HomeEye CCTV 멀티뷰 화면 스크립트 (viewer.js)
+ *
+ * 주요 역할:
+ * 1. BFF(/bff/webrtc/config)에서 WebRTC ICE/TURN 설정 및 서버 중계 폴백 지원 여부 로드
+ * 2. WebSocket 시그널링을 통해 온라인 카메라 목록 수신 및 다중 카메라 동시 모니터링
+ * 3. 카메라별 WebRTC P2P 수신, 실패 시 서버 중계(Relay) 자동 폴백 및 양방향 음성 지원
+ * 4. 카메라 카드 동적 생성 시 textContent/DOM API만 사용해 DOM XSS 차단
+ */
 document.addEventListener("DOMContentLoaded", function () {
 
     // 이 화면을 벗어나 메인으로 돌아갔을 때 자동 진입이 다시 일어나지 않도록 표시
@@ -14,14 +23,24 @@ document.addEventListener("DOMContentLoaded", function () {
 
     let focusedPeerToken = null;
     let signalingSocket = null;
-    // cameraPeerToken (암호화 토큰) -> { peerToken, deviceName, pc, pendingCandidates, localAudioStream, connected, els }
+    let heartbeatTimer = null;
+    let reconnectTimer = null;
+    let reconnectAttempt = 0;
+    let isStopping = false;
+    let relaySupported = true;
+
+    // cameraPeerToken (암호화 토큰) -> { peerToken, deviceName, pc, pendingCandidates, localAudioStream, connected, mode, retryStage, connectTimer, els }
     const peers = new Map();
 
     let iceServersConfig = {
-        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+        iceServers: [
+            { urls: 'stun:stun.l.google.com:19302' },
+            { urls: 'stun:stun1.l.google.com:19302' }
+        ],
+        iceCandidatePoolSize: 4
     };
 
-    // 인증된 서버 세션에서 WebRTC ICE/TURN 설정 로드
+    // 인증된 서버 세션에서 WebRTC ICE/TURN 설정 및 서버 중계 폴백 지원 여부 로드
     async function loadSessionConfig() {
         const res = await fetch('/bff/webrtc/config', { method: 'POST' });
         if (res.status === 401) {
@@ -32,7 +51,13 @@ document.addEventListener("DOMContentLoaded", function () {
         if (res.ok) {
             const data = await res.json();
             if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
-                iceServersConfig = { iceServers: data.iceServers };
+                iceServersConfig = {
+                    iceServers: data.iceServers,
+                    iceCandidatePoolSize: data.iceCandidatePoolSize || 4
+                };
+            }
+            if (typeof data.relaySupported === 'boolean') {
+                relaySupported = data.relaySupported;
             }
         }
         return true;
@@ -41,6 +66,17 @@ document.addEventListener("DOMContentLoaded", function () {
     function sendSignal(payload) {
         if (signalingSocket && signalingSocket.readyState === WebSocket.OPEN) {
             signalingSocket.send(JSON.stringify(payload));
+        }
+    }
+
+    function clearSocketTimers() {
+        if (heartbeatTimer) {
+            clearInterval(heartbeatTimer);
+            heartbeatTimer = null;
+        }
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
         }
     }
 
@@ -59,8 +95,10 @@ document.addEventListener("DOMContentLoaded", function () {
             infoText.textContent = "CCTV 카메라 연결을 기다리는 중...";
             setFocusedCamera(null);
 
-            statusBadge.className = 'status-badge connecting';
-            statusBadge.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> 연결 대기중';
+            if (signalingSocket && signalingSocket.readyState === WebSocket.OPEN) {
+                statusBadge.className = 'status-badge connecting';
+                statusBadge.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> 연결 대기중';
+            }
             return;
         }
 
@@ -101,6 +139,116 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
+    function clearConnectTimer(entry) {
+        if (entry && entry.connectTimer) {
+            clearTimeout(entry.connectTimer);
+            entry.connectTimer = null;
+        }
+    }
+
+    function showCardLoading(entry, messageText, stateLabel) {
+        entry.connected = false;
+        entry.els.loadingText.textContent = messageText;
+        entry.els.loadingEl.style.display = 'flex';
+        entry.els.dotEl.className = 'live-dot';
+        entry.els.stateEl.textContent = stateLabel || '연결 중';
+        updateLayoutAndStatus();
+    }
+
+    function markWebRtcConnected(entry) {
+        if (!entry || entry.mode === 'server-relay') return;
+        clearConnectTimer(entry);
+        entry.connected = true;
+        entry.els.relayImg.style.display = 'none';
+        entry.els.video.style.display = 'block';
+        entry.els.loadingEl.style.display = 'none';
+        entry.els.dotEl.className = 'live-dot connected';
+        entry.els.stateEl.textContent = entry.mode === 'turn-relay' ? 'LIVE · TURN' : 'LIVE';
+        updateLayoutAndStatus();
+    }
+
+    function escalateConnectionFallback(entry) {
+        if (!entry || !peers.has(entry.peerToken) || entry.connected) return;
+        clearConnectTimer(entry);
+
+        // 1단계 실패(집 Wi-Fi <-> 외부 LTE/5G 직접 연결 실패) -> TURN 중계 강제 재시도
+        if (entry.retryStage === 0) {
+            entry.retryStage = 1;
+            entry.mode = 'turn-relay';
+            if (entry.pc) {
+                entry.pc.onconnectionstatechange = null;
+                entry.pc.oniceconnectionstatechange = null;
+                entry.pc.close();
+                entry.pc = null;
+            }
+            showCardLoading(entry, '외부망 중계(TURN)로 재연결 중...', 'TURN 재연결');
+            sendSignal({
+                type: 'ice_restart',
+                targetPeerToken: entry.peerToken,
+                forceRelay: true
+            });
+            entry.connectTimer = setTimeout(() => {
+                escalateConnectionFallback(entry);
+            }, 7000);
+            return;
+        }
+
+        // 2단계 실패(엄격한 통신사 CGNAT/방화벽 또는 외부 TURN 장애) -> 서버 WebSocket 중계 자동 전환
+        if (entry.retryStage === 1 && relaySupported) {
+            entry.retryStage = 2;
+            entry.mode = 'server-relay';
+            if (entry.pc) {
+                entry.pc.onconnectionstatechange = null;
+                entry.pc.oniceconnectionstatechange = null;
+                entry.pc.close();
+                entry.pc = null;
+            }
+            entry.els.video.srcObject = null;
+            showCardLoading(entry, '서버 중계 모드로 전환 중...', '서버 중계');
+            sendSignal({
+                type: 'relay_start',
+                targetPeerToken: entry.peerToken
+            });
+            return;
+        }
+
+        entry.connected = false;
+        entry.els.dotEl.className = 'live-dot error';
+        entry.els.stateEl.textContent = '연결 끊김';
+        updateLayoutAndStatus();
+    }
+
+    function manualReconnectCamera(peerToken) {
+        const entry = peers.get(peerToken);
+        if (!entry) return;
+        clearConnectTimer(entry);
+
+        if (entry.mode === 'server-relay') {
+            sendSignal({ type: 'relay_stop', targetPeerToken: peerToken });
+        }
+        if (entry.pc) {
+            entry.pc.onconnectionstatechange = null;
+            entry.pc.oniceconnectionstatechange = null;
+            entry.pc.close();
+            entry.pc = null;
+        }
+        entry.els.video.srcObject = null;
+        entry.els.relayImg.style.display = 'none';
+        entry.els.video.style.display = 'block';
+        entry.retryStage = 0;
+        entry.mode = 'webrtc';
+        showCardLoading(entry, '영상 다시 연결 중...', '재연결 중');
+
+        sendSignal({
+            type: 'ice_restart',
+            targetPeerToken: peerToken,
+            forceRelay: false
+        });
+        entry.connectTimer = setTimeout(() => {
+            escalateConnectionFallback(entry);
+        }, 7000);
+    }
+
     // 카메라 카드 DOM 생성 또는 기존 엔트리 반환 (DOM 속성에 식별자 미노출)
     function ensureCameraEntry(peerToken, deviceName) {
         let entry = peers.get(peerToken);
@@ -123,9 +271,18 @@ document.addEventListener("DOMContentLoaded", function () {
         // 다중 자동재생 차단 및 하울링 방지를 위해 기본 음소거
         video.muted = true;
 
+        const relayImg = document.createElement('img');
+        relayImg.className = 'relay-feed';
+        relayImg.alt = displayName;
+
         const loadingEl = document.createElement('div');
         loadingEl.className = 'card-loading';
-        loadingEl.innerHTML = '<div class="loader small"></div><span>영상 연결 중...</span>';
+        const loadingSpinner = document.createElement('div');
+        loadingSpinner.className = 'loader small';
+        const loadingText = document.createElement('span');
+        loadingText.textContent = '영상 연결 중...';
+        loadingEl.appendChild(loadingSpinner);
+        loadingEl.appendChild(loadingText);
 
         const header = document.createElement('div');
         header.className = 'card-header';
@@ -178,6 +335,13 @@ document.addEventListener("DOMContentLoaded", function () {
         btnMic.innerHTML = '<i class="fa-solid fa-microphone-slash"></i>';
         btnMic.addEventListener('click', () => toggleMicForCamera(peerToken));
 
+        // 재연결 버튼 (WebRTC 재시도)
+        const btnReconnect = document.createElement('button');
+        btnReconnect.className = 'card-icon-btn';
+        btnReconnect.title = '연결 새로고침 (WebRTC 재시도)';
+        btnReconnect.innerHTML = '<i class="fa-solid fa-rotate-right"></i>';
+        btnReconnect.addEventListener('click', () => manualReconnectCamera(peerToken));
+
         // 확대/분할 전환 버튼
         const btnExpand = document.createElement('button');
         btnExpand.className = 'card-icon-btn';
@@ -193,9 +357,11 @@ document.addEventListener("DOMContentLoaded", function () {
 
         controls.appendChild(btnMute);
         controls.appendChild(btnMic);
+        controls.appendChild(btnReconnect);
         controls.appendChild(btnExpand);
 
         card.appendChild(video);
+        card.appendChild(relayImg);
         card.appendChild(loadingEl);
         card.appendChild(header);
         card.appendChild(controls);
@@ -209,8 +375,24 @@ document.addEventListener("DOMContentLoaded", function () {
             pendingCandidates: [],
             localAudioStream: null,
             connected: false,
-            els: { card, video, loadingEl, dotEl, stateEl, nameEl, btnMute, btnMic, btnExpand }
+            mode: 'webrtc',
+            retryStage: 0,
+            connectTimer: null,
+            els: { card, video, relayImg, loadingEl, loadingText, dotEl, stateEl, nameEl, btnMute, btnMic, btnReconnect, btnExpand }
         };
+
+        video.addEventListener('playing', () => {
+            if (entry.els.video.srcObject && entry.mode !== 'server-relay') {
+                markWebRtcConnected(entry);
+            }
+        });
+        video.addEventListener('loadeddata', () => {
+            if (entry.els.video.srcObject && entry.mode !== 'server-relay' && entry.pc &&
+                (entry.pc.iceConnectionState === 'connected' || entry.pc.iceConnectionState === 'completed' || entry.pc.connectionState === 'connected')) {
+                markWebRtcConnected(entry);
+            }
+        });
+
         peers.set(peerToken, entry);
 
         updateLayoutAndStatus();
@@ -218,15 +400,35 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     // 2. 특정 카메라용 WebRTC PeerConnection 초기화
-    function initPeerConnection(peerToken, deviceName) {
+    function initPeerConnection(peerToken, deviceName, forceRelay) {
         const entry = ensureCameraEntry(peerToken, deviceName);
+        clearConnectTimer(entry);
 
         if (entry.pc) {
+            entry.pc.onconnectionstatechange = null;
+            entry.pc.oniceconnectionstatechange = null;
             entry.pc.close();
         }
         entry.pendingCandidates = [];
+        entry.mode = forceRelay ? 'turn-relay' : 'webrtc';
+        entry.retryStage = forceRelay ? 1 : 0;
+        entry.els.relayImg.style.display = 'none';
+        entry.els.video.style.display = 'block';
+        showCardLoading(
+            entry,
+            forceRelay ? '외부망 중계(TURN) 연결 중...' : '영상 연결 중...',
+            forceRelay ? 'TURN 연결 중' : '연결 중'
+        );
 
-        const pc = new RTCPeerConnection(iceServersConfig);
+        const rtcConfig = {
+            iceServers: iceServersConfig.iceServers,
+            iceCandidatePoolSize: iceServersConfig.iceCandidatePoolSize || 4
+        };
+        if (forceRelay) {
+            rtcConfig.iceTransportPolicy = 'relay';
+        }
+
+        const pc = new RTCPeerConnection(rtcConfig);
         entry.pc = pc;
 
         pc.ontrack = (event) => {
@@ -235,11 +437,6 @@ document.addEventListener("DOMContentLoaded", function () {
                 entry.els.video.srcObject = stream;
                 entry.els.video.play().catch(() => {});
             }
-            entry.connected = true;
-            entry.els.loadingEl.style.display = 'none';
-            entry.els.dotEl.className = 'live-dot connected';
-            entry.els.stateEl.textContent = 'LIVE';
-            updateLayoutAndStatus();
         };
 
         pc.onicecandidate = (event) => {
@@ -252,20 +449,59 @@ document.addEventListener("DOMContentLoaded", function () {
             }
         };
 
-        pc.onconnectionstatechange = () => {
-            if (pc.connectionState === 'connected') {
-                entry.connected = true;
-                entry.els.loadingEl.style.display = 'none';
-                entry.els.dotEl.className = 'live-dot connected';
-                entry.els.stateEl.textContent = 'LIVE';
-                updateLayoutAndStatus();
-            } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
-                entry.connected = false;
-                entry.els.dotEl.className = 'live-dot error';
-                entry.els.stateEl.textContent = '연결 끊김';
-                updateLayoutAndStatus();
+        const handleConnected = () => {
+            if (entry.pc !== pc) return;
+            markWebRtcConnected(entry);
+        };
+
+        const handleFailed = () => {
+            if (entry.pc !== pc || entry.mode === 'server-relay') return;
+            entry.connected = false;
+            escalateConnectionFallback(entry);
+        };
+
+        const handleDisconnected = () => {
+            if (entry.pc !== pc || entry.mode === 'server-relay') return;
+            entry.connected = false;
+            entry.els.dotEl.className = 'live-dot';
+            entry.els.stateEl.textContent = '신호 불안정';
+            updateLayoutAndStatus();
+            clearConnectTimer(entry);
+            entry.connectTimer = setTimeout(() => {
+                if (entry.pc === pc && !entry.connected) {
+                    escalateConnectionFallback(entry);
+                }
+            }, 3000);
+        };
+
+        pc.oniceconnectionstatechange = () => {
+            if (entry.pc !== pc) return;
+            if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+                handleConnected();
+            } else if (pc.iceConnectionState === 'failed') {
+                handleFailed();
+            } else if (pc.iceConnectionState === 'disconnected') {
+                handleDisconnected();
             }
         };
+
+        pc.onconnectionstatechange = () => {
+            if (entry.pc !== pc) return;
+            if (pc.connectionState === 'connected') {
+                handleConnected();
+            } else if (pc.connectionState === 'failed') {
+                handleFailed();
+            } else if (pc.connectionState === 'disconnected') {
+                handleDisconnected();
+            }
+        };
+
+        // 7초 내에 영상 연결이 성립되지 않으면 자동으로 다음 단계(TURN 강제 -> 서버 중계)로 폴백
+        entry.connectTimer = setTimeout(() => {
+            if (entry.pc === pc && !entry.connected) {
+                escalateConnectionFallback(entry);
+            }
+        }, 7000);
 
         return entry;
     }
@@ -285,13 +521,20 @@ document.addEventListener("DOMContentLoaded", function () {
         const entry = peers.get(peerToken);
         if (!entry) return;
 
+        clearConnectTimer(entry);
+        if (entry.mode === 'server-relay') {
+            sendSignal({ type: 'relay_stop', targetPeerToken: peerToken });
+        }
         if (entry.localAudioStream) {
             entry.localAudioStream.getTracks().forEach(t => t.stop());
         }
         if (entry.pc) {
+            entry.pc.onconnectionstatechange = null;
+            entry.pc.oniceconnectionstatechange = null;
             entry.pc.close();
         }
         entry.els.video.srcObject = null;
+        entry.els.relayImg.src = '';
         entry.els.card.remove();
         peers.delete(peerToken);
 
@@ -307,7 +550,11 @@ document.addEventListener("DOMContentLoaded", function () {
     // 특정 카메라와의 양방향 마이크 토글
     async function toggleMicForCamera(peerToken) {
         const entry = peers.get(peerToken);
-        if (!entry || !entry.pc) return;
+        if (!entry) return;
+        if (entry.mode === 'server-relay' || !entry.pc) {
+            alert("서버 중계 모드에서는 영상만 수신됩니다. 양방향 음성을 사용하려면 새로고침 버튼으로 WebRTC 연결을 시도해 주세요.");
+            return;
+        }
 
         if (!entry.localAudioStream) {
             if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -348,19 +595,79 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
+    function scheduleReconnect() {
+        if (isStopping || reconnectTimer) return;
+        const delay = Math.min(10000, 1500 * Math.pow(2, reconnectAttempt));
+        reconnectAttempt = Math.min(reconnectAttempt + 1, 5);
+
+        statusBadge.className = 'status-badge connecting';
+        statusBadge.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> 서버 재연결 중...';
+
+        reconnectTimer = setTimeout(async () => {
+            reconnectTimer = null;
+            if (isStopping) return;
+            try {
+                const res = await fetch('/bff/session/keepalive', { method: 'POST' });
+                if (res.status === 401) {
+                    isStopping = true;
+                    window.location.href = '/login';
+                    return;
+                }
+            } catch (_) {
+                scheduleReconnect();
+                return;
+            }
+            connectSignalingServer();
+        }, delay);
+    }
+
     // 3. 시그널링 서버(WebSocket) 연결 (계정/기기 ID는 서버 세션·HttpOnly 쿠키로 자동 인증)
     function connectSignalingServer() {
-        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        signalingSocket = new WebSocket(protocol + '//' + window.location.host + '/signaling?role=VIEWER');
+        if (isStopping) return;
+        clearSocketTimers();
+        if (signalingSocket && (signalingSocket.readyState === WebSocket.OPEN || signalingSocket.readyState === WebSocket.CONNECTING)) {
+            try {
+                signalingSocket.onclose = null;
+                signalingSocket.close();
+            } catch (_) {
+            }
+        }
 
-        signalingSocket.onmessage = async (event) => {
-            const message = JSON.parse(event.data);
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const ws = new WebSocket(protocol + '//' + window.location.host + '/signaling?role=VIEWER');
+        signalingSocket = ws;
+
+        ws.onopen = () => {
+            if (signalingSocket !== ws) return;
+            reconnectAttempt = 0;
+            updateLayoutAndStatus();
+            heartbeatTimer = setInterval(() => {
+                sendSignal({ type: 'ping' });
+            }, 20000);
+        };
+
+        ws.onmessage = async (event) => {
+            let message;
+            try {
+                message = JSON.parse(event.data);
+            } catch (_) {
+                return;
+            }
+            if (message.type === 'pong') return;
 
             if (message.type === 'camera_list') {
                 if (Array.isArray(message.cameras)) {
                     message.cameras.forEach(cam => {
                         if (cam.peerToken) {
-                            ensureCameraEntry(cam.peerToken, cam.deviceName);
+                            const entry = ensureCameraEntry(cam.peerToken, cam.deviceName);
+                            // 카메라가 offer를 보내기 전까지 7초 내 미응답 시 폴백 유도
+                            if (!entry.pc && !entry.connectTimer) {
+                                entry.connectTimer = setTimeout(() => {
+                                    if (!entry.connected) {
+                                        escalateConnectionFallback(entry);
+                                    }
+                                }, 8000);
+                            }
                         }
                     });
                 }
@@ -380,7 +687,7 @@ document.addEventListener("DOMContentLoaded", function () {
                     targetPeerToken: peerToken
                 });
             } else if (message.type === 'offer') {
-                const entry = initPeerConnection(peerToken, message.deviceName);
+                const entry = initPeerConnection(peerToken, message.deviceName, Boolean(message.forceRelay));
                 await entry.pc.setRemoteDescription(new RTCSessionDescription(message.sdp));
                 await flushPendingCandidates(entry);
 
@@ -408,15 +715,56 @@ document.addEventListener("DOMContentLoaded", function () {
                 } else if (entry) {
                     entry.pendingCandidates.push(message.candidate);
                 }
+            } else if (message.type === 'relay_frame') {
+                const entry = peers.get(peerToken);
+                if (entry && entry.mode === 'server-relay' && typeof message.data === 'string'
+                        && /^data:image\/(?:jpeg|jpg|png|webp);base64,/i.test(message.data)) {
+                    clearConnectTimer(entry);
+                    entry.els.relayImg.src = message.data;
+                    entry.els.relayImg.style.display = 'block';
+                    entry.els.video.style.display = 'none';
+                    entry.els.loadingEl.style.display = 'none';
+                    entry.els.dotEl.className = 'live-dot connected';
+                    entry.els.stateEl.textContent = 'LIVE · 서버 중계';
+                    if (!entry.connected) {
+                        entry.connected = true;
+                        updateLayoutAndStatus();
+                    }
+                }
             } else if (message.type === 'camera_disconnected') {
                 removeCamera(peerToken);
             }
         };
 
-        signalingSocket.onclose = () => {
-            statusBadge.className = 'status-badge disconnected';
-            statusBadge.innerHTML = '<i class="fa-solid fa-circle-exclamation"></i> 서버 연결 끊김';
+        ws.onerror = () => {
+            try {
+                ws.close();
+            } catch (_) {
+            }
         };
+
+        ws.onclose = () => {
+            if (signalingSocket !== ws) return;
+            clearSocketTimers();
+            closeAllPeers();
+            if (!isStopping) {
+                scheduleReconnect();
+            } else {
+                statusBadge.className = 'status-badge disconnected';
+                statusBadge.innerHTML = '<i class="fa-solid fa-circle-exclamation"></i> 서버 연결 끊김';
+            }
+        };
+    }
+
+    function cleanupViewerSession() {
+        isStopping = true;
+        clearSocketTimers();
+        closeAllPeers();
+        if (signalingSocket) {
+            signalingSocket.onclose = null;
+            signalingSocket.close();
+            signalingSocket = null;
+        }
     }
 
     // 4. 전체 분할 보기 버튼
@@ -429,16 +777,31 @@ document.addEventListener("DOMContentLoaded", function () {
     // 5. 전체 종료 버튼
     if (btnDisconnect) {
         btnDisconnect.addEventListener("click", function () {
-            closeAllPeers();
-            if (signalingSocket) signalingSocket.close();
+            cleanupViewerSession();
             window.location.href = '/';
         });
     }
 
+    // 외부망 이동(Wi-Fi <-> LTE/5G 전환) 및 화면 복귀 시 자동 재연결
+    window.addEventListener("online", function () {
+        if (!isStopping && (!signalingSocket || signalingSocket.readyState !== WebSocket.OPEN)) {
+            reconnectAttempt = 0;
+            connectSignalingServer();
+        }
+    });
+
+    document.addEventListener("visibilitychange", function () {
+        if (document.visibilityState === 'visible' && !isStopping) {
+            if (!signalingSocket || signalingSocket.readyState !== WebSocket.OPEN) {
+                reconnectAttempt = 0;
+                connectSignalingServer();
+            }
+        }
+    });
+
     // 페이지 이탈 시 정리
     window.addEventListener("beforeunload", function () {
-        closeAllPeers();
-        if (signalingSocket) signalingSocket.close();
+        cleanupViewerSession();
     });
 
     // 서버 세션에서 WebRTC 설정 로드 후 시그널링 연결
