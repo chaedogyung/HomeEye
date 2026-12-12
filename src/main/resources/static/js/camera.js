@@ -1,3 +1,12 @@
+/**
+ * HomeEye 카메라 송출 화면 스크립트 (camera.js)
+ *
+ * 주요 역할:
+ * 1. 카메라/화면공유/테스트 스트림 캡처 및 전·후면 카메라 전환, Screen Wake Lock 유지
+ * 2. 암호화된 peerToken 기반 WebSocket 시그널링 및 1:N WebRTC P2P 영상/음성 송출
+ * 3. NAT/방화벽 등으로 P2P 연결 불가 시 서버 중계(JPEG 프레임) 폴백 송출 지원
+ * 4. 세션 유지(/bff/session/keepalive) 및 원격 전체 로그아웃 시 즉시 송출 중단/로그인 이동
+ */
 document.addEventListener("DOMContentLoaded", function () {
     // 이 화면을 벗어나 메인으로 돌아갔을 때 자동 진입이 다시 일어나지 않도록 표시
     sessionStorage.setItem("skipAutoEnter", "1");
@@ -16,17 +25,70 @@ document.addEventListener("DOMContentLoaded", function () {
 
     let deviceName = "카메라";
     let currentStream = null;
+    let currentBadgeLabel = "송출 중";
     let testStreamTimer = null;
     let useFrontCamera = true;
+    let isStopping = false;
 
     // WebRTC & WebSocket 관련 변수 (암호화된 peerToken별 1:1 관리)
     let signalingSocket = null;
+    let heartbeatTimer = null;
+    let reconnectTimer = null;
+    let reconnectAttempt = 0;
+    let sessionKeepAliveTimer = null;
+    let wakeLockSentinel = null;
+
     let iceServersConfig = {
-        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+        iceServers: [
+            { urls: 'stun:stun.l.google.com:19302' },
+            { urls: 'stun:stun1.l.google.com:19302' }
+        ],
+        iceCandidatePoolSize: 4
     };
     const peerConnections = new Map(); // viewerPeerToken -> RTCPeerConnection
     const pendingCandidates = new Map(); // viewerPeerToken -> RTCIceCandidateInit[]
     const remoteAudios = new Map(); // viewerPeerToken -> HTMLAudioElement
+
+    // 외부망(엄격한 5G CGNAT/방화벽)에서 WebRTC가 차단된 뷰어용 서버 중계 폴백
+    const relayViewers = new Set(); // viewerPeerToken
+    let relayTimer = null;
+    let relayCanvas = null;
+    let relayCtx = null;
+
+    function updateStatusBadge(customText) {
+        if (!statusBadge) return;
+        if (!currentStream) {
+            statusBadge.style.display = 'none';
+            return;
+        }
+        statusBadge.style.display = 'flex';
+        if (customText) {
+            statusBadge.innerHTML = `<i class="fa-solid fa-circle-notch fa-spin" style="color:#f59e0b;"></i> ${customText}`;
+            return;
+        }
+        const activeViewers = new Set([...peerConnections.keys(), ...relayViewers]);
+        const viewerSuffix = activeViewers.size > 0 ? ` · 시청 ${activeViewers.size}` : '';
+        statusBadge.innerHTML = `<i class="fa-solid fa-circle" style="color:red;"></i> ${currentBadgeLabel}${viewerSuffix}`;
+    }
+
+    // 집에서 거치한 스마트폰 화면이 꺼져 송출이 중단되지 않도록 Wake Lock 요청
+    async function requestWakeLock() {
+        if (!('wakeLock' in navigator) || wakeLockSentinel) return;
+        try {
+            wakeLockSentinel = await navigator.wakeLock.request('screen');
+            wakeLockSentinel.addEventListener('release', () => {
+                wakeLockSentinel = null;
+            });
+        } catch (_) {
+        }
+    }
+
+    function releaseWakeLock() {
+        if (wakeLockSentinel) {
+            wakeLockSentinel.release().catch(() => {});
+            wakeLockSentinel = null;
+        }
+    }
 
     // 인증된 서버 세션에서 WebRTC 설정 및 기기 이름 로드
     async function loadSessionConfig() {
@@ -39,7 +101,10 @@ document.addEventListener("DOMContentLoaded", function () {
         if (res.ok) {
             const data = await res.json();
             if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
-                iceServersConfig = { iceServers: data.iceServers };
+                iceServersConfig = {
+                    iceServers: data.iceServers,
+                    iceCandidatePoolSize: data.iceCandidatePoolSize || 4
+                };
             }
             if (data.deviceName) {
                 deviceName = data.deviceName;
@@ -54,20 +119,184 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
+    function clearSocketTimers() {
+        if (heartbeatTimer) {
+            clearInterval(heartbeatTimer);
+            heartbeatTimer = null;
+        }
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+    }
+
+    function startSessionKeepAlive() {
+        if (sessionKeepAliveTimer) return;
+        sessionKeepAliveTimer = setInterval(async () => {
+            if (isStopping) return;
+            try {
+                const res = await fetch('/bff/session/keepalive', { method: 'POST' });
+                if (res.status === 401) {
+                    isStopping = true;
+                    alert("로그인 세션이 만료되었습니다. 다시 로그인해 주세요.");
+                    window.location.href = '/login';
+                }
+            } catch (_) {
+            }
+        }, 15 * 60 * 1000);
+    }
+
+    function stopSessionKeepAlive() {
+        if (sessionKeepAliveTimer) {
+            clearInterval(sessionKeepAliveTimer);
+            sessionKeepAliveTimer = null;
+        }
+    }
+
+    function scheduleReconnect() {
+        if (isStopping || !currentStream || reconnectTimer) return;
+        const delay = Math.min(10000, 1500 * Math.pow(2, reconnectAttempt));
+        reconnectAttempt = Math.min(reconnectAttempt + 1, 5);
+        updateStatusBadge('서버 재연결 중...');
+
+        reconnectTimer = setTimeout(async () => {
+            reconnectTimer = null;
+            if (isStopping || !currentStream) return;
+            try {
+                const res = await fetch('/bff/session/keepalive', { method: 'POST' });
+                if (res.status === 401) {
+                    isStopping = true;
+                    window.location.href = '/login';
+                    return;
+                }
+            } catch (_) {
+                scheduleReconnect();
+                return;
+            }
+            connectSignalingServer();
+        }, delay);
+    }
+
+    // 서버 중계 스트리밍 폴백 루프 (요청한 뷰어가 있을 때만 동작)
+    function ensureRelayLoop() {
+        if (relayTimer || relayViewers.size === 0) return;
+        if (!relayCanvas) {
+            relayCanvas = document.createElement('canvas');
+            relayCtx = relayCanvas.getContext('2d');
+        }
+
+        relayTimer = setInterval(() => {
+            if (relayViewers.size === 0) {
+                stopRelayLoop();
+                return;
+            }
+            if (!signalingSocket || signalingSocket.readyState !== WebSocket.OPEN) {
+                return;
+            }
+            // 네트워크 혼잡 시 버퍼 누적 방지
+            if (signalingSocket.bufferedAmount > 256 * 1024) {
+                return;
+            }
+            if (!videoElement || videoElement.readyState < 2 || !videoElement.videoWidth) {
+                return;
+            }
+
+            const srcW = videoElement.videoWidth;
+            const srcH = videoElement.videoHeight;
+            const targetW = Math.min(640, srcW);
+            const targetH = Math.max(180, Math.round((srcH * targetW) / srcW));
+
+            if (relayCanvas.width !== targetW || relayCanvas.height !== targetH) {
+                relayCanvas.width = targetW;
+                relayCanvas.height = targetH;
+            }
+
+            try {
+                relayCtx.drawImage(videoElement, 0, 0, targetW, targetH);
+                const frameData = relayCanvas.toDataURL('image/jpeg', 0.62);
+                relayViewers.forEach((viewerToken) => {
+                    sendSignal({
+                        type: 'relay_frame',
+                        targetPeerToken: viewerToken,
+                        data: frameData
+                    });
+                });
+            } catch (_) {
+            }
+        }, 160);
+    }
+
+    function stopRelayLoop() {
+        if (relayTimer) {
+            clearInterval(relayTimer);
+            relayTimer = null;
+        }
+    }
+
+    function startRelayForViewer(viewerToken) {
+        closePeerConnection(viewerToken);
+        relayViewers.add(viewerToken);
+        ensureRelayLoop();
+        updateStatusBadge();
+    }
+
+    function stopRelayForViewer(viewerToken) {
+        relayViewers.delete(viewerToken);
+        if (relayViewers.size === 0) {
+            stopRelayLoop();
+        }
+        updateStatusBadge();
+    }
+
     // 2. 시그널링 서버(WebSocket) 연결 (계정/기기 ID는 서버 세션·HttpOnly 쿠키로 자동 인증)
     function connectSignalingServer() {
-        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        signalingSocket = new WebSocket(protocol + '//' + window.location.host + '/signaling?role=CAMERA');
+        if (isStopping) return;
+        clearSocketTimers();
+        if (signalingSocket && (signalingSocket.readyState === WebSocket.OPEN || signalingSocket.readyState === WebSocket.CONNECTING)) {
+            try {
+                signalingSocket.onclose = null;
+                signalingSocket.close();
+            } catch (_) {
+            }
+        }
 
-        signalingSocket.onmessage = async (event) => {
-            const message = JSON.parse(event.data);
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const ws = new WebSocket(protocol + '//' + window.location.host + '/signaling?role=CAMERA');
+        signalingSocket = ws;
+
+        ws.onopen = () => {
+            if (signalingSocket !== ws) return;
+            reconnectAttempt = 0;
+            updateStatusBadge();
+            heartbeatTimer = setInterval(() => {
+                sendSignal({ type: 'ping' });
+            }, 20000);
+        };
+
+        ws.onmessage = async (event) => {
+            let message;
+            try {
+                message = JSON.parse(event.data);
+            } catch (_) {
+                return;
+            }
+            if (message.type === 'pong') return;
+
             const viewerToken = message.fromPeerToken;
             if (!viewerToken) return;
 
             if (message.type === 'viewer_ready') {
-                await createOfferForViewer(viewerToken);
+                stopRelayForViewer(viewerToken);
+                await createOfferForViewer(viewerToken, false);
+            } else if (message.type === 'ice_restart') {
+                stopRelayForViewer(viewerToken);
+                await createOfferForViewer(viewerToken, Boolean(message.forceRelay));
+            } else if (message.type === 'relay_start') {
+                startRelayForViewer(viewerToken);
+            } else if (message.type === 'relay_stop') {
+                stopRelayForViewer(viewerToken);
             } else if (message.type === 'offer') {
-                const pc = peerConnections.get(viewerToken) || createPeerConnection(viewerToken);
+                const pc = peerConnections.get(viewerToken) || createPeerConnection(viewerToken, false);
                 await pc.setRemoteDescription(new RTCSessionDescription(message.sdp));
                 await flushPendingCandidates(viewerToken, pc);
                 const answer = await pc.createAnswer();
@@ -98,11 +327,28 @@ document.addEventListener("DOMContentLoaded", function () {
                 }
             } else if (message.type === 'viewer_disconnected') {
                 closePeerConnection(viewerToken);
+                stopRelayForViewer(viewerToken);
             }
         };
 
-        signalingSocket.onclose = () => {
-            statusBadge.style.display = 'none';
+        ws.onerror = () => {
+            try {
+                ws.close();
+            } catch (_) {
+            }
+        };
+
+        ws.onclose = () => {
+            if (signalingSocket !== ws) return;
+            clearSocketTimers();
+            stopRelayLoop();
+            relayViewers.clear();
+            closeAllPeerConnections();
+            if (!isStopping && currentStream) {
+                scheduleReconnect();
+            } else if (statusBadge) {
+                statusBadge.style.display = 'none';
+            }
         };
     }
 
@@ -118,12 +364,21 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
-    // 3. 특정 뷰어용 WebRTC PeerConnection 생성
-    function createPeerConnection(viewerToken) {
+    // 3. 특정 뷰어용 WebRTC PeerConnection 생성 (forceRelay=true 시 TURN 중계 강제)
+    function createPeerConnection(viewerToken, forceRelay) {
         closePeerConnection(viewerToken);
 
-        const pc = new RTCPeerConnection(iceServersConfig);
+        const rtcConfig = {
+            iceServers: iceServersConfig.iceServers,
+            iceCandidatePoolSize: iceServersConfig.iceCandidatePoolSize || 4
+        };
+        if (forceRelay) {
+            rtcConfig.iceTransportPolicy = 'relay';
+        }
+
+        const pc = new RTCPeerConnection(rtcConfig);
         peerConnections.set(viewerToken, pc);
+        updateStatusBadge();
 
         pc.onicecandidate = (event) => {
             if (event.candidate) {
@@ -150,7 +405,7 @@ document.addEventListener("DOMContentLoaded", function () {
         };
 
         pc.onconnectionstatechange = () => {
-            if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+            if (pc.connectionState === 'closed') {
                 closePeerConnection(viewerToken);
             }
         };
@@ -167,6 +422,7 @@ document.addEventListener("DOMContentLoaded", function () {
     function closePeerConnection(viewerToken) {
         const pc = peerConnections.get(viewerToken);
         if (pc) {
+            pc.onconnectionstatechange = null;
             pc.close();
             peerConnections.delete(viewerToken);
         }
@@ -177,6 +433,7 @@ document.addEventListener("DOMContentLoaded", function () {
             remoteAudio.remove();
             remoteAudios.delete(viewerToken);
         }
+        updateStatusBadge();
     }
 
     function closeAllPeerConnections() {
@@ -186,15 +443,16 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     // 4. 특정 뷰어에게 Offer 생성 및 전송
-    async function createOfferForViewer(viewerToken) {
+    async function createOfferForViewer(viewerToken, forceRelay) {
         if (!currentStream) return;
-        const pc = createPeerConnection(viewerToken);
-        const offer = await pc.createOffer();
+        const pc = createPeerConnection(viewerToken, forceRelay);
+        const offer = await pc.createOffer({ iceRestart: Boolean(forceRelay) });
         await pc.setLocalDescription(offer);
 
         sendSignal({
             type: "offer",
             targetPeerToken: viewerToken,
+            forceRelay: Boolean(forceRelay),
             sdp: pc.localDescription
         });
     }
@@ -227,12 +485,14 @@ document.addEventListener("DOMContentLoaded", function () {
     function applyStream(newStream, badgeLabel) {
         const prevStream = currentStream;
         currentStream = newStream;
+        currentBadgeLabel = badgeLabel;
         videoElement.srcObject = currentStream;
 
         errorMessage.style.display = 'none';
         videoElement.style.display = 'block';
-        statusBadge.style.display = 'flex';
-        statusBadge.innerHTML = `<i class="fa-solid fa-circle" style="color:red;"></i> ${badgeLabel}`;
+        updateStatusBadge();
+        requestWakeLock();
+        startSessionKeepAlive();
 
         if (peerConnections.size > 0) {
             replaceTracksForAllPeers(currentStream);
@@ -478,30 +738,56 @@ document.addEventListener("DOMContentLoaded", function () {
         });
     }
 
+    function cleanupCameraSession() {
+        isStopping = true;
+        clearSocketTimers();
+        stopSessionKeepAlive();
+        stopRelayLoop();
+        relayViewers.clear();
+        stopTestStreamLoop();
+        releaseWakeLock();
+        if (currentStream) {
+            currentStream.getTracks().forEach(track => track.stop());
+            currentStream = null;
+            videoElement.srcObject = null;
+        }
+        closeAllPeerConnections();
+        if (signalingSocket) {
+            signalingSocket.onclose = null;
+            signalingSocket.close();
+            signalingSocket = null;
+        }
+    }
+
     // 8. 카메라 정지 버튼
     if (btnStopCamera) {
         btnStopCamera.addEventListener("click", function() {
-            stopTestStreamLoop();
-            if (currentStream) {
-                currentStream.getTracks().forEach(track => track.stop());
-                videoElement.srcObject = null;
-            }
-            closeAllPeerConnections();
-            if (signalingSocket) {
-                signalingSocket.close();
-            }
+            cleanupCameraSession();
             window.location.href = '/';
         });
     }
 
-    // 9. 페이지 이탈 시 정리
-    window.addEventListener("beforeunload", function() {
-        stopTestStreamLoop();
-        if (currentStream) {
-            currentStream.getTracks().forEach(track => track.stop());
+    // 9. 네트워크 복구 및 화면 복귀 시 자동 재연결 / Wake Lock 재획득
+    window.addEventListener("online", function() {
+        if (!isStopping && currentStream && (!signalingSocket || signalingSocket.readyState !== WebSocket.OPEN)) {
+            reconnectAttempt = 0;
+            connectSignalingServer();
         }
-        closeAllPeerConnections();
-        if (signalingSocket) signalingSocket.close();
+    });
+
+    document.addEventListener("visibilitychange", function() {
+        if (document.visibilityState === 'visible' && !isStopping && currentStream) {
+            requestWakeLock();
+            if (!signalingSocket || signalingSocket.readyState !== WebSocket.OPEN) {
+                reconnectAttempt = 0;
+                connectSignalingServer();
+            }
+        }
+    });
+
+    // 10. 페이지 이탈 시 정리
+    window.addEventListener("beforeunload", function() {
+        cleanupCameraSession();
     });
 
     // 서버 세션에서 WebRTC 설정 및 기기 이름 로드 후 카메라 시작
