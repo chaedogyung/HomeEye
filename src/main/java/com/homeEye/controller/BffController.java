@@ -1,8 +1,10 @@
 package com.homeEye.controller;
 
+import com.homeEye.handler.SignalingHandler;
 import com.homeEye.security.CryptoUtil;
 import com.homeEye.security.DeviceCookieManager;
 import com.homeEye.security.SessionKeys;
+import com.homeEye.security.XssDecode;
 import com.homeEye.service.DataApiClient;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -20,10 +22,14 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * 브라우저가 JWT 토큰, 사용자 이메일, 원본 deviceId, 내부 API 서버 주소(:8081)를
@@ -40,15 +46,22 @@ public class BffController {
     private final DataApiClient dataApiClient;
     private final DeviceCookieManager deviceCookieManager;
     private final CryptoUtil cryptoUtil;
+    private final SignalingHandler signalingHandler;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    @Value("${homeeye.webrtc.turn-url}")
+    @Value("${homeeye.webrtc.stun-urls:stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302}")
+    private String stunUrls;
+
+    @Value("${homeeye.webrtc.turn-urls:}")
+    private String turnUrls;
+
+    @Value("${homeeye.webrtc.turn-url:}")
     private String turnUrl;
 
-    @Value("${homeeye.webrtc.turn-username}")
+    @Value("${homeeye.webrtc.turn-username:}")
     private String turnUsername;
 
-    @Value("${homeeye.webrtc.turn-credential}")
+    @Value("${homeeye.webrtc.turn-credential:}")
     private String turnCredential;
 
     @PostMapping("/auth/signup")
@@ -70,10 +83,17 @@ public class BffController {
         String password = body.get("password") != null ? String.valueOf(body.get("password")) : "";
         String legacyDeviceId = body.get("legacyDeviceId") != null ? String.valueOf(body.get("legacyDeviceId")) : null;
 
-        DataApiClient.ApiResult res = dataApiClient.postPublic("/users/login", Map.of(
-                "email", email,
-                "password", password
-        ));
+        // 기기 ID를 먼저 확정하여 기기별 리프레시 토큰 테이블(user_refresh_token)에 정확히 매핑
+        String myDeviceId = deviceCookieManager.resolveOrCreateDeviceId(request, response, legacyDeviceId);
+        String clientIp = resolveClientIp(request);
+
+        Map<String, Object> loginPayload = new HashMap<>();
+        loginPayload.put("email", email);
+        loginPayload.put("password", password);
+        loginPayload.put("deviceId", myDeviceId);
+        loginPayload.put("clientIp", clientIp);
+
+        DataApiClient.ApiResult res = dataApiClient.postPublic("/users/login", loginPayload);
 
         if (!res.isOk()) {
             return ResponseEntity.status(res.statusCode())
@@ -83,7 +103,8 @@ public class BffController {
 
         try {
             JsonNode json = objectMapper.readTree(res.body());
-            String jwtToken = json.hasNonNull("token") ? json.get("token").asText() : null;
+            String jwtToken = json.hasNonNull("token") ? json.get("token").asString("") : null;
+            String refreshToken = json.hasNonNull("refreshToken") ? json.get("refreshToken").asString("") : null;
             if (jwtToken == null || jwtToken.isBlank()) {
                 return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                         .body(Map.of("message", "인증 토큰 발급 처리에 실패했습니다."));
@@ -96,12 +117,12 @@ public class BffController {
             }
             HttpSession session = request.getSession(true);
             session.setAttribute(SessionKeys.JWT_TOKEN, jwtToken);
-            session.setAttribute(SessionKeys.USER_EMAIL, email);
+            if (refreshToken != null && !refreshToken.isBlank()) {
+                session.setAttribute(SessionKeys.REFRESH_TOKEN, refreshToken);
+            }
+            session.setAttribute(SessionKeys.USER_EMAIL, email.trim().toLowerCase(Locale.ROOT));
 
-            // 기기 ID도 암호화 HttpOnly 쿠키로 보장
-            deviceCookieManager.resolveOrCreateDeviceId(request, response, legacyDeviceId);
-
-            // 브라우저에는 JWT나 이메일을 내려주지 않음
+            // 브라우저에는 JWT·리프레시 토큰·이메일을 내려주지 않음
             return ResponseEntity.ok(Map.of("message", "로그인 성공"));
         } catch (Exception e) {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -113,9 +134,93 @@ public class BffController {
     public ResponseEntity<Map<String, String>> logout(HttpServletRequest request) {
         HttpSession session = request.getSession(false);
         if (session != null) {
+            String jwtToken = getSessionJwt(session);
+            String refreshToken = getSessionRefreshToken(session);
+            String email = getSessionEmail(session);
+            if (jwtToken != null) {
+                Map<String, Object> payload = new HashMap<>();
+                if (refreshToken != null) {
+                    payload.put("refreshToken", refreshToken);
+                }
+                dataApiClient.postAuthorized("/api/auth/logout", jwtToken, payload);
+            }
+            deviceCookieManager.resolveDeviceId(request)
+                    .ifPresent(deviceId -> signalingHandler.disconnectDeviceSessions(email, deviceId));
             session.invalidate();
         }
         return ResponseEntity.ok(Map.of("message", "로그아웃 되었습니다."));
+    }
+
+    /**
+     * 계정에 로그인된 모든 기기의 토큰을 DB에서 즉시 무효화하고 활성 WebSocket 연결을 종료합니다.
+     */
+    @PostMapping("/auth/logout-all")
+    public ResponseEntity<?> logoutAll(HttpServletRequest request) {
+        HttpSession session = request.getSession(false);
+        if (getSessionJwt(session) == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "로그인이 필요합니다."));
+        }
+
+        String email = getSessionEmail(session);
+        String myDeviceId = deviceCookieManager.resolveDeviceId(request).orElse(null);
+        DataApiClient.ApiResult res = postAuthorizedWithRefresh(session, request, myDeviceId, "/api/auth/logout-all", null);
+
+        signalingHandler.disconnectUserSessions(email);
+        session.invalidate();
+
+        if (res.statusCode() == 401) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "이미 만료된 세션입니다."));
+        }
+        return ResponseEntity.ok(Map.of("message", "모든 기기에서 원격 로그아웃되었습니다."));
+    }
+
+    /**
+     * 특정 기기(분실/외부 기기)의 토큰을 즉시 원격 무효화하고 실시간 스트리밍 연결을 끊습니다.
+     */
+    @PostMapping("/auth/logout-device")
+    public ResponseEntity<?> logoutDevice(@RequestBody Map<String, Object> body,
+                                          HttpServletRequest request) {
+        HttpSession session = request.getSession(false);
+        if (getSessionJwt(session) == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Unauthorized");
+        }
+
+        String deviceToken = body.get("deviceToken") != null ? String.valueOf(body.get("deviceToken")) : null;
+        Optional<String> rawDeviceIdOpt = cryptoUtil.tryDecrypt(deviceToken);
+        if (rawDeviceIdOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("유효하지 않은 기기 토큰입니다.");
+        }
+
+        String targetDeviceId = rawDeviceIdOpt.get();
+        String myDeviceId = deviceCookieManager.resolveDeviceId(request).orElse(null);
+        DataApiClient.ApiResult res = postAuthorizedWithRefresh(
+                session, request, myDeviceId, "/api/auth/logout-device", Map.of("deviceId", targetDeviceId));
+        if (res.statusCode() == 401) {
+            session.invalidate();
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Unauthorized");
+        }
+
+        signalingHandler.disconnectDeviceSessions(getSessionEmail(session), targetDeviceId);
+        return ResponseEntity.status(res.statusCode()).body(res.body());
+    }
+
+    /**
+     * 집에 거치된 카메라나 외부 뷰어가 장시간 접속해 있을 때 HTTP 세션 및 토큰 유효성을 유지/갱신합니다.
+     */
+    @PostMapping("/session/keepalive")
+    public ResponseEntity<Map<String, Object>> keepAliveSession(HttpServletRequest request) {
+        HttpSession session = request.getSession(false);
+        if (getSessionJwt(session) == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("authenticated", false));
+        }
+
+        String myDeviceId = deviceCookieManager.resolveDeviceId(request).orElse(null);
+        DataApiClient.ApiResult res = postAuthorizedWithRefresh(session, request, myDeviceId, "/api/auth/validate", null);
+        if (res.statusCode() == 401) {
+            session.invalidate();
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("authenticated", false));
+        }
+        return ResponseEntity.ok(Map.of("authenticated", true));
     }
 
     @PostMapping("/session/init")
@@ -129,12 +234,11 @@ public class BffController {
         String myDeviceId = deviceCookieManager.resolveOrCreateDeviceId(request, response, legacyDeviceId);
 
         HttpSession session = request.getSession(false);
-        String jwtToken = getSessionJwt(session);
-        if (jwtToken == null) {
+        if (getSessionJwt(session) == null) {
             return ResponseEntity.ok(Map.of("authenticated", false));
         }
 
-        DataApiClient.ApiResult res = dataApiClient.postAuthorized("/api/devices/list", jwtToken, null);
+        DataApiClient.ApiResult res = postAuthorizedWithRefresh(session, request, myDeviceId, "/api/devices/list", null);
         if (res.statusCode() == 401) {
             session.invalidate();
             return ResponseEntity.ok(Map.of("authenticated", false));
@@ -146,7 +250,8 @@ public class BffController {
             ));
         }
 
-        List<Map<String, Object>> sanitizedDevices = sanitizeDeviceList(res.body(), myDeviceId);
+        Set<String> onlineCameraIds = signalingHandler.getOnlineCameraDeviceIds(getSessionEmail(session));
+        List<Map<String, Object>> sanitizedDevices = sanitizeDeviceList(res.body(), myDeviceId, onlineCameraIds);
         Map<String, Object> currentDevice = sanitizedDevices.stream()
                 .filter(d -> Boolean.TRUE.equals(d.get("current")))
                 .findFirst()
@@ -156,6 +261,7 @@ public class BffController {
         result.put("authenticated", true);
         result.put("currentDevice", currentDevice);
         result.put("devices", sanitizedDevices);
+        result.put("onlineCameraCount", onlineCameraIds.size());
         return ResponseEntity.ok(result);
     }
 
@@ -164,8 +270,7 @@ public class BffController {
                                          HttpServletRequest request,
                                          HttpServletResponse response) {
         HttpSession session = request.getSession(false);
-        String jwtToken = getSessionJwt(session);
-        if (jwtToken == null) {
+        if (getSessionJwt(session) == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Unauthorized");
         }
 
@@ -173,7 +278,7 @@ public class BffController {
                 ? String.valueOf(body.get("legacyDeviceId")) : null;
         String myDeviceId = deviceCookieManager.resolveOrCreateDeviceId(request, response, legacyDeviceId);
 
-        DataApiClient.ApiResult res = dataApiClient.postAuthorized("/api/devices/list", jwtToken, null);
+        DataApiClient.ApiResult res = postAuthorizedWithRefresh(session, request, myDeviceId, "/api/devices/list", null);
         if (res.statusCode() == 401) {
             session.invalidate();
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Unauthorized");
@@ -182,7 +287,8 @@ public class BffController {
             return ResponseEntity.status(res.statusCode()).body(res.body());
         }
 
-        return ResponseEntity.ok(sanitizeDeviceList(res.body(), myDeviceId));
+        Set<String> onlineCameraIds = signalingHandler.getOnlineCameraDeviceIds(getSessionEmail(session));
+        return ResponseEntity.ok(sanitizeDeviceList(res.body(), myDeviceId, onlineCameraIds));
     }
 
     @PostMapping("/devices/register")
@@ -190,21 +296,26 @@ public class BffController {
                                                  HttpServletRequest request,
                                                  HttpServletResponse response) {
         HttpSession session = request.getSession(false);
-        String jwtToken = getSessionJwt(session);
-        if (jwtToken == null) {
+        if (getSessionJwt(session) == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Unauthorized");
         }
 
         String legacyDeviceId = body.get("legacyDeviceId") != null ? String.valueOf(body.get("legacyDeviceId")) : null;
         String myDeviceId = deviceCookieManager.resolveOrCreateDeviceId(request, response, legacyDeviceId);
 
+        String rawDeviceName = body.get("deviceName") != null ? String.valueOf(body.get("deviceName")) : "";
+        String cleanDeviceName = XssDecode.cleanXss(rawDeviceName);
+        if (cleanDeviceName == null || cleanDeviceName.isBlank()) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("유효한 기기 이름을 입력해 주세요.");
+        }
+
         Map<String, Object> forward = new HashMap<>();
         forward.put("deviceId", myDeviceId);
-        forward.put("deviceName", body.get("deviceName"));
+        forward.put("deviceName", cleanDeviceName);
         forward.put("deviceRole", body.get("deviceRole"));
         forward.put("forceReplace", Boolean.TRUE.equals(body.get("forceReplace")));
 
-        DataApiClient.ApiResult res = dataApiClient.postAuthorized("/api/devices", jwtToken, forward);
+        DataApiClient.ApiResult res = postAuthorizedWithRefresh(session, request, myDeviceId, "/api/devices", forward);
         if (res.statusCode() == 401) {
             session.invalidate();
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Unauthorized");
@@ -216,8 +327,7 @@ public class BffController {
     public ResponseEntity<String> deleteDevice(@RequestBody Map<String, Object> body,
                                                HttpServletRequest request) {
         HttpSession session = request.getSession(false);
-        String jwtToken = getSessionJwt(session);
-        if (jwtToken == null) {
+        if (getSessionJwt(session) == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Unauthorized");
         }
 
@@ -227,16 +337,47 @@ public class BffController {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("유효하지 않은 기기 토큰입니다.");
         }
 
-        DataApiClient.ApiResult res = dataApiClient.postAuthorized(
+        String targetDeviceId = rawDeviceIdOpt.get();
+        String myDeviceId = deviceCookieManager.resolveDeviceId(request).orElse(null);
+        DataApiClient.ApiResult res = postAuthorizedWithRefresh(
+                session,
+                request,
+                myDeviceId,
                 "/api/devices/delete",
-                jwtToken,
-                Map.of("deviceId", rawDeviceIdOpt.get())
+                Map.of("deviceId", targetDeviceId)
         );
         if (res.statusCode() == 401) {
             session.invalidate();
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Unauthorized");
         }
+        if (res.isOk()) {
+            signalingHandler.disconnectDeviceSessions(getSessionEmail(session), targetDeviceId);
+        }
         return ResponseEntity.status(res.statusCode()).body(res.body());
+    }
+
+    /**
+     * 로그인된 계정의 최근 CCTV 카메라 송출 / 뷰어 접속 이력(device_access_log)을 반환합니다.
+     */
+    @PostMapping("/logs/recent")
+    public ResponseEntity<?> getRecentAccessLogs(HttpServletRequest request) {
+        HttpSession session = request.getSession(false);
+        if (getSessionJwt(session) == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Unauthorized");
+        }
+
+        String myDeviceId = deviceCookieManager.resolveDeviceId(request).orElse(null);
+        DataApiClient.ApiResult res = postAuthorizedWithRefresh(session, request, myDeviceId, "/api/logs/recent", null);
+        if (res.statusCode() == 401) {
+            session.invalidate();
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Unauthorized");
+        }
+        if (!res.isOk()) {
+            return ResponseEntity.status(res.statusCode()).body(res.body());
+        }
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(res.body());
     }
 
     /**
@@ -247,8 +388,7 @@ public class BffController {
     public ResponseEntity<String> setViewerFocus(@RequestBody Map<String, Object> body,
                                                  HttpServletRequest request) {
         HttpSession session = request.getSession(false);
-        String jwtToken = getSessionJwt(session);
-        if (jwtToken == null) {
+        if (getSessionJwt(session) == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Unauthorized");
         }
 
@@ -263,35 +403,146 @@ public class BffController {
     }
 
     /**
-     * 인증된 세션 사용자에게만 WebRTC ICE/TURN 서버 설정을 내려줍니다.
+     * 인증된 세션 사용자에게만 서로 다른 네트워크(집 Wi-Fi <-> 외부 LTE/5G) 간 연결용
+     * WebRTC STUN/TURN(UDP/TCP/TLS) 설정 및 서버 중계 폴백 지원 여부를 내려줍니다.
      */
     @PostMapping("/webrtc/config")
     public ResponseEntity<?> getWebRtcConfig(HttpServletRequest request) {
         HttpSession session = request.getSession(false);
-        String jwtToken = getSessionJwt(session);
-        if (jwtToken == null) {
+        if (getSessionJwt(session) == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Unauthorized");
         }
 
-        List<Map<String, Object>> iceServers = List.of(
-                Map.of("urls", "stun:stun.l.google.com:19302"),
-                Map.of("urls", "stun:stun1.l.google.com:19302"),
-                Map.of(
-                        "urls", turnUrl,
-                        "username", turnUsername,
-                        "credential", turnCredential
-                )
-        );
+        String myDeviceId = deviceCookieManager.resolveDeviceId(request).orElse(null);
+        DataApiClient.ApiResult authCheck = postAuthorizedWithRefresh(session, request, myDeviceId, "/api/auth/validate", null);
+        if (authCheck.statusCode() == 401) {
+            session.invalidate();
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Unauthorized");
+        }
 
+        String activeJwt = getSessionJwt(session);
         Map<String, Object> payload = new HashMap<>();
-        payload.put("iceServers", iceServers);
+        payload.put("iceServers", buildIceServers());
+        payload.put("iceCandidatePoolSize", 4);
+        payload.put("relaySupported", true);
 
-        deviceCookieManager.resolveDeviceId(request).ifPresent(deviceId -> {
-            String name = dataApiClient.fetchDeviceName(jwtToken, deviceId);
-            payload.put("deviceName", name);
-        });
+        if (myDeviceId != null && activeJwt != null) {
+            String name = XssDecode.decodeSafe(dataApiClient.fetchDeviceName(activeJwt, myDeviceId));
+            payload.put("deviceName", (name == null || name.isBlank()) ? "카메라" : name);
+        }
 
         return ResponseEntity.ok(payload);
+    }
+
+    private List<Map<String, Object>> buildIceServers() {
+        List<Map<String, Object>> iceServers = new ArrayList<>();
+
+        Set<String> stuns = parseCsvUrls(stunUrls);
+        if (stuns.isEmpty()) {
+            stuns.add("stun:stun.l.google.com:19302");
+            stuns.add("stun:stun1.l.google.com:19302");
+        }
+        for (String stun : stuns) {
+            iceServers.add(Map.of("urls", stun));
+        }
+
+        Set<String> turns = new LinkedHashSet<>();
+        turns.addAll(parseCsvUrls(turnUrl));
+        turns.addAll(parseCsvUrls(turnUrls));
+
+        if (!turns.isEmpty()) {
+            Map<String, Object> turnEntry = new HashMap<>();
+            turnEntry.put("urls", new ArrayList<>(turns));
+            if (turnUsername != null && !turnUsername.isBlank()) {
+                turnEntry.put("username", turnUsername.trim());
+            }
+            if (turnCredential != null && !turnCredential.isBlank()) {
+                turnEntry.put("credential", turnCredential.trim());
+            }
+            iceServers.add(turnEntry);
+        }
+
+        return iceServers;
+    }
+
+    private Set<String> parseCsvUrls(String raw) {
+        Set<String> urls = new LinkedHashSet<>();
+        if (raw == null || raw.isBlank()) {
+            return urls;
+        }
+        for (String part : raw.split(",")) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty()) {
+                urls.add(trimmed);
+            }
+        }
+        return urls;
+    }
+
+    /**
+     * 내부 데이터 API 호출 시 액세스 JWT 가 만료(401)되었더라도 유효한 리프레시 토큰이 있으면
+     * 자동으로 회전 재발급(Rotation) 후 1회 재시도합니다.
+     * 원격 로그아웃으로 DB 에서 무효화된 토큰이라면 재발급도 401로 거부됩니다.
+     */
+    private DataApiClient.ApiResult postAuthorizedWithRefresh(HttpSession session,
+                                                              HttpServletRequest request,
+                                                              String deviceId,
+                                                              String path,
+                                                              Object payload) {
+        String jwtToken = getSessionJwt(session);
+        if (jwtToken == null) {
+            return new DataApiClient.ApiResult(401, "Unauthorized");
+        }
+
+        DataApiClient.ApiResult first = dataApiClient.postAuthorized(path, jwtToken, payload);
+        if (first.statusCode() != 401) {
+            return first;
+        }
+
+        String refreshToken = getSessionRefreshToken(session);
+        if (refreshToken == null) {
+            return first;
+        }
+
+        Map<String, Object> refreshPayload = new HashMap<>();
+        refreshPayload.put("refreshToken", refreshToken);
+        if (deviceId != null && !deviceId.isBlank()) {
+            refreshPayload.put("deviceId", deviceId);
+        }
+        refreshPayload.put("clientIp", resolveClientIp(request));
+
+        DataApiClient.ApiResult refreshRes = dataApiClient.postPublic("/users/refresh", refreshPayload);
+        if (!refreshRes.isOk()) {
+            return first;
+        }
+
+        try {
+            JsonNode json = objectMapper.readTree(refreshRes.body());
+            String newAccess = json.hasNonNull("token") ? json.get("token").asString("") : null;
+            String newRefresh = json.hasNonNull("refreshToken") ? json.get("refreshToken").asString("") : null;
+            if (newAccess == null || newAccess.isBlank()) {
+                return first;
+            }
+            session.setAttribute(SessionKeys.JWT_TOKEN, newAccess);
+            if (newRefresh != null && !newRefresh.isBlank()) {
+                session.setAttribute(SessionKeys.REFRESH_TOKEN, newRefresh);
+            }
+            return dataApiClient.postAuthorized(path, newAccess, payload);
+        } catch (Exception ignored) {
+            return first;
+        }
+    }
+
+    private String resolveClientIp(HttpServletRequest req) {
+        String cfIp = req.getHeader("CF-Connecting-IP");
+        if (cfIp != null && !cfIp.isBlank()) {
+            return XssDecode.cleanXss(cfIp.trim());
+        }
+        String xff = req.getHeader("X-Forwarded-For");
+        if (xff != null && !xff.isBlank()) {
+            return XssDecode.cleanXss(xff.split(",")[0].trim());
+        }
+        return XssDecode.cleanXss(req.getRemoteAddr());
     }
 
     private String getSessionJwt(HttpSession session) {
@@ -300,25 +551,44 @@ public class BffController {
         return (token instanceof String s && !s.isBlank()) ? s : null;
     }
 
-    private List<Map<String, Object>> sanitizeDeviceList(String rawJson, String myDeviceId) {
+    private String getSessionRefreshToken(HttpSession session) {
+        if (session == null) return null;
+        Object token = session.getAttribute(SessionKeys.REFRESH_TOKEN);
+        return (token instanceof String s && !s.isBlank()) ? s : null;
+    }
+
+    private String getSessionEmail(HttpSession session) {
+        if (session == null) return null;
+        Object email = session.getAttribute(SessionKeys.USER_EMAIL);
+        return (email instanceof String s && !s.isBlank()) ? s : null;
+    }
+
+    private List<Map<String, Object>> sanitizeDeviceList(String rawJson,
+                                                         String myDeviceId,
+                                                         Set<String> onlineCameraIds) {
         List<Map<String, Object>> sanitized = new ArrayList<>();
         if (rawJson == null || rawJson.isBlank()) {
             return sanitized;
         }
+        Set<String> onlineSet = onlineCameraIds != null ? onlineCameraIds : Collections.emptySet();
         try {
             JsonNode root = objectMapper.readTree(rawJson);
             if (!root.isArray()) return sanitized;
 
             for (JsonNode node : root) {
-                String rawDeviceId = node.hasNonNull("deviceId") ? node.get("deviceId").asText() : null;
+                String rawDeviceId = node.hasNonNull("deviceId") ? node.get("deviceId").asString("") : null;
                 if (rawDeviceId == null || rawDeviceId.isBlank()) continue;
 
+                String role = node.hasNonNull("deviceRole") ? node.get("deviceRole").asString("UNASSIGNED") : "UNASSIGNED";
                 Map<String, Object> item = new HashMap<>();
+                String rawName = node.hasNonNull("deviceName") ? node.get("deviceName").asString("기기") : "기기";
+                String safeName = XssDecode.decodeSafe(rawName);
                 // 원본 deviceId 대신 AES-256-GCM 암호화 토큰만 브라우저로 전달
                 item.put("deviceToken", cryptoUtil.encrypt(rawDeviceId));
-                item.put("deviceName", node.hasNonNull("deviceName") ? node.get("deviceName").asText() : "기기");
-                item.put("deviceRole", node.hasNonNull("deviceRole") ? node.get("deviceRole").asText() : "UNASSIGNED");
+                item.put("deviceName", (safeName == null || safeName.isBlank()) ? "기기" : safeName);
+                item.put("deviceRole", role);
                 item.put("current", rawDeviceId.equals(myDeviceId));
+                item.put("online", "CAMERA".equals(role) && onlineSet.contains(rawDeviceId));
                 sanitized.add(item);
             }
         } catch (Exception ignored) {
