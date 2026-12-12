@@ -11,7 +11,10 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * 브라우저가 내부 데이터 서버(:8081)에 직접 접근하거나 JWT를 보유하지 않도록
@@ -23,6 +26,11 @@ public class DataApiClient {
     private final String baseUrl;
     private final HttpClient httpClient;
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ExecutorService asyncLogExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "homeeye-access-log");
+        t.setDaemon(true);
+        return t;
+    });
 
     public record ApiResult(int statusCode, String body) {
         public boolean isOk() {
@@ -45,13 +53,38 @@ public class DataApiClient {
         return sendPost(path, jwtToken, payload);
     }
 
+    public void recordAccessLogAsync(String jwtToken,
+                                     String deviceId,
+                                     String deviceName,
+                                     String eventType,
+                                     String connectionMode,
+                                     String clientIp) {
+        if (jwtToken == null || jwtToken.isBlank() || eventType == null || eventType.isBlank()) {
+            return;
+        }
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("deviceId", deviceId);
+        payload.put("deviceName", deviceName);
+        payload.put("eventType", eventType);
+        payload.put("connectionMode", connectionMode);
+        payload.put("clientIp", clientIp);
+
+        asyncLogExecutor.submit(() -> {
+            try {
+                postAuthorized("/api/logs", jwtToken, payload);
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
     public String fetchDeviceName(String jwtToken, String deviceId) {
         try {
             ApiResult res = postAuthorized("/api/devices/check", jwtToken, Map.of("deviceId", deviceId));
             if (res.isOk() && res.body() != null && !res.body().isBlank()) {
                 JsonNode node = objectMapper.readTree(res.body());
-                if (node.hasNonNull("deviceName") && !node.get("deviceName").asText().isBlank()) {
-                    return node.get("deviceName").asText();
+                String name = node.hasNonNull("deviceName") ? node.get("deviceName").asString("") : "";
+                if (!name.isBlank()) {
+                    return name;
                 }
             }
         } catch (Exception ignored) {
