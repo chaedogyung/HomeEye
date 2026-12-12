@@ -1,6 +1,8 @@
 package com.homeEye.handler;
 
 import com.homeEye.security.CryptoUtil;
+import com.homeEye.security.XssDecode;
+import com.homeEye.service.DataApiClient;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
@@ -13,8 +15,12 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 @Component
@@ -25,12 +31,70 @@ public class SignalingHandler extends TextWebSocketHandler {
     private static final String ROLE_VIEWER = "VIEWER";
 
     private final CryptoUtil cryptoUtil;
+    private final DataApiClient dataApiClient;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    // roomId(이메일 - 서버 내부 전용) -> (sessionId -> PeerSession)
+    // roomId(이메일 소문자 정규화 - 서버 내부 전용) -> (sessionId -> PeerSession)
     private final Map<String, Map<String, PeerSession>> rooms = new ConcurrentHashMap<>();
     // sessionId -> PeerSession
     private final Map<String, PeerSession> sessionIndex = new ConcurrentHashMap<>();
+
+    /**
+     * 같은 계정(userEmail)에서 현재 실시간 송출 중인 카메라의 deviceId 집합을 반환합니다.
+     */
+    public Set<String> getOnlineCameraDeviceIds(String userEmail) {
+        if (userEmail == null || userEmail.isBlank()) {
+            return Collections.emptySet();
+        }
+        Map<String, PeerSession> room = rooms.get(userEmail.trim().toLowerCase(Locale.ROOT));
+        if (room == null || room.isEmpty()) {
+            return Collections.emptySet();
+        }
+        Set<String> onlineIds = new HashSet<>();
+        for (PeerSession peer : room.values()) {
+            if (ROLE_CAMERA.equals(peer.role) && peer.session.isOpen()) {
+                onlineIds.add(peer.deviceId);
+            }
+        }
+        return onlineIds;
+    }
+
+    /**
+     * 모든 기기 원격 로그아웃 시 해당 계정의 모든 실시간 WebSocket 연결을 즉시 종료합니다.
+     */
+    public void disconnectUserSessions(String userEmail) {
+        if (userEmail == null || userEmail.isBlank()) return;
+        Map<String, PeerSession> room = rooms.get(userEmail.trim().toLowerCase(Locale.ROOT));
+        if (room == null || room.isEmpty()) return;
+
+        for (PeerSession peer : room.values()) {
+            closeQuietly(peer.session);
+        }
+    }
+
+    /**
+     * 특정 기기 원격 로그아웃 또는 기기 삭제 시 해당 기기의 WebSocket 연결을 즉시 종료합니다.
+     */
+    public void disconnectDeviceSessions(String userEmail, String deviceId) {
+        if (userEmail == null || userEmail.isBlank() || deviceId == null || deviceId.isBlank()) return;
+        Map<String, PeerSession> room = rooms.get(userEmail.trim().toLowerCase(Locale.ROOT));
+        if (room == null || room.isEmpty()) return;
+
+        for (PeerSession peer : room.values()) {
+            if (deviceId.equals(peer.deviceId)) {
+                closeQuietly(peer.session);
+            }
+        }
+    }
+
+    private void closeQuietly(WebSocketSession ws) {
+        if (ws != null && ws.isOpen()) {
+            try {
+                ws.close(CloseStatus.POLICY_VIOLATION);
+            } catch (IOException ignored) {
+            }
+        }
+    }
 
     private static class PeerSession {
         final WebSocketSession session;
@@ -39,42 +103,52 @@ public class SignalingHandler extends TextWebSocketHandler {
         final String peerToken; // 브라우저에 노출되는 AES-256-GCM 암호화 식별자
         final String role;
         final String deviceName;
+        final String jwtToken;
+        final String clientIp;
 
         PeerSession(WebSocketSession session,
                     String roomId,
                     String deviceId,
                     String peerToken,
                     String role,
-                    String deviceName) {
+                    String deviceName,
+                    String jwtToken,
+                    String clientIp) {
             this.session = session;
             this.roomId = roomId;
             this.deviceId = deviceId;
             this.peerToken = peerToken;
             this.role = role;
             this.deviceName = deviceName;
+            this.jwtToken = jwtToken;
+            this.clientIp = clientIp;
         }
     }
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) throws Exception {
         Map<String, Object> attrs = session.getAttributes();
-        String roomId = asString(attrs.get(SignalingHandshakeInterceptor.ATTR_ROOM_ID));
+        String rawRoomId = asString(attrs.get(SignalingHandshakeInterceptor.ATTR_ROOM_ID));
         String deviceId = asString(attrs.get(SignalingHandshakeInterceptor.ATTR_DEVICE_ID));
         String role = asString(attrs.get(SignalingHandshakeInterceptor.ATTR_ROLE));
         String deviceName = asString(attrs.get(SignalingHandshakeInterceptor.ATTR_DEVICE_NAME));
         String focusCameraId = asString(attrs.get(SignalingHandshakeInterceptor.ATTR_FOCUS_CAMERA_ID));
+        String jwtToken = asString(attrs.get(SignalingHandshakeInterceptor.ATTR_JWT_TOKEN));
+        String clientIp = asString(attrs.get(SignalingHandshakeInterceptor.ATTR_CLIENT_IP));
 
-        if (roomId == null || deviceId == null || role == null) {
+        if (rawRoomId == null || deviceId == null || role == null) {
             session.close(CloseStatus.POLICY_VIOLATION);
             return;
         }
+        String roomId = rawRoomId.trim().toLowerCase(Locale.ROOT);
+        deviceName = XssDecode.decodeSafe(deviceName);
         if (deviceName == null || deviceName.isBlank()) {
             deviceName = ROLE_CAMERA.equals(role) ? "카메라" : "뷰어";
         }
 
         // 브라우저에는 원본 deviceId 대신 AES-256-GCM 암호화된 peerToken만 전달
         String peerToken = cryptoUtil.encrypt(deviceId);
-        PeerSession peer = new PeerSession(session, roomId, deviceId, peerToken, role, deviceName);
+        PeerSession peer = new PeerSession(session, roomId, deviceId, peerToken, role, deviceName, jwtToken, clientIp);
         Map<String, PeerSession> room = rooms.computeIfAbsent(roomId, k -> new ConcurrentHashMap<>());
 
         // 동일 deviceId + role 의 이전 세션이 남아있다면 정리 (새로고침 등)
@@ -94,6 +168,16 @@ public class SignalingHandler extends TextWebSocketHandler {
 
         room.put(session.getId(), peer);
         sessionIndex.put(session.getId(), peer);
+
+        // 접속/송출 이력 비동기 DB 기록 (device_access_log)
+        dataApiClient.recordAccessLogAsync(
+                peer.jwtToken,
+                peer.deviceId,
+                peer.deviceName,
+                ROLE_CAMERA.equals(role) ? "CAMERA_ON" : "VIEWER_JOIN",
+                "SIGNALING",
+                peer.clientIp
+        );
 
         if (ROLE_CAMERA.equals(role)) {
             // 접속 중인 모든 뷰어에게 새 카메라 등장 알림 (암호화된 peerToken만 전송)
@@ -164,8 +248,46 @@ public class SignalingHandler extends TextWebSocketHandler {
         if (!parsed.isObject()) return;
 
         ObjectNode obj = (ObjectNode) parsed;
-        String targetPeerToken = obj.hasNonNull("targetPeerToken") ? obj.get("targetPeerToken").asText() : null;
-        String type = obj.hasNonNull("type") ? obj.get("type").asText() : "";
+        String type = obj.hasNonNull("type") ? obj.get("type").asString("") : "";
+
+        // 외부망(LTE/5G/터널) 유휴 연결 끊김 방지를 위한 하트비트 응답
+        if ("ping".equals(type)) {
+            sendText(session, "{\"type\":\"pong\"}");
+            return;
+        }
+
+        // 허용된 시그널링 메시지 타입만 중계
+        if (!Set.of("camera_ready", "viewer_ready", "offer", "answer", "candidate",
+                "ice_restart", "relay_start", "relay_stop", "relay_frame").contains(type)) {
+            return;
+        }
+
+        String targetPeerToken = obj.hasNonNull("targetPeerToken") ? obj.get("targetPeerToken").asString("") : null;
+
+        // 서버 중계 스트리밍(relay_frame / relay_start / relay_stop)은 반드시 1:1 대상 지정 및 역할/이미지 XSS 검증
+        if ("relay_frame".equals(type)) {
+            if (!ROLE_CAMERA.equals(sender.role) || targetPeerToken == null || targetPeerToken.isBlank()) {
+                return;
+            }
+            String frameData = obj.hasNonNull("data") ? obj.get("data").asString("") : null;
+            if (!XssDecode.isSafeRelayImageDataUrl(frameData)) {
+                return;
+            }
+        } else if ("relay_start".equals(type) || "relay_stop".equals(type)) {
+            if (!ROLE_VIEWER.equals(sender.role) || targetPeerToken == null || targetPeerToken.isBlank()) {
+                return;
+            }
+            if ("relay_start".equals(type)) {
+                dataApiClient.recordAccessLogAsync(
+                        sender.jwtToken,
+                        sender.deviceId,
+                        sender.deviceName,
+                        "RELAY_FALLBACK",
+                        "SERVER_RELAY",
+                        sender.clientIp
+                );
+            }
+        }
 
         // 발신자 식별은 서버에서 암호화된 peerToken으로 강제 주입 (클라이언트 위변조 차단)
         obj.remove("fromDeviceId");
@@ -178,7 +300,7 @@ public class SignalingHandler extends TextWebSocketHandler {
 
         String outgoing = objectMapper.writeValueAsString(obj);
 
-        // targetPeerToken이 지정된 경우 서버에서 복호화하여 해당 기기(상대 역할)에만 1:1 전달
+        // targetPeerToken이 지정된 경우 서버에서 복호화하여 같은 계정 방의 해당 기기(상대 역할)에만 1:1 전달
         if (targetPeerToken != null && !targetPeerToken.isBlank()) {
             Optional<String> targetDeviceIdOpt = cryptoUtil.tryDecrypt(targetPeerToken);
             if (targetDeviceIdOpt.isEmpty()) {
@@ -195,7 +317,7 @@ public class SignalingHandler extends TextWebSocketHandler {
             return;
         }
 
-        // targetPeerToken이 없는 알림성 메시지는 상대 역할에만 전달
+        // targetPeerToken이 없는 알림성 메시지는 같은 계정 방의 상대 역할에만 전달
         String targetRole = null;
         if ("camera_ready".equals(type) || ROLE_CAMERA.equals(sender.role)) {
             targetRole = ROLE_VIEWER;
@@ -221,6 +343,15 @@ public class SignalingHandler extends TextWebSocketHandler {
 
         PeerSession actuallyRemoved = room.remove(session.getId());
         if (actuallyRemoved == null) return;
+
+        dataApiClient.recordAccessLogAsync(
+                removed.jwtToken,
+                removed.deviceId,
+                removed.deviceName,
+                ROLE_CAMERA.equals(removed.role) ? "CAMERA_OFF" : "VIEWER_LEAVE",
+                "SIGNALING",
+                removed.clientIp
+        );
 
         if (room.isEmpty()) {
             rooms.remove(removed.roomId);
