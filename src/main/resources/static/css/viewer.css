@@ -1,3 +1,9 @@
+/*
+ * HomeEye CCTV 멀티뷰 화면 스타일시트 (viewer.css)
+ * - 다크 테마 기반 전체 화면 앱 컨테이너 및 상단 네비게이션바
+ * - 다중 카메라 그리드 레이아웃, 단일 카메라 포커스 확대 모드, 서버 중계 캔버스 스타일
+ * - 모바일/태블릿 원격 접속 환경에 맞춘 반응형 컨트롤 버튼 배치
+ */
 * {
     margin: 0;
     padding: 0;
@@ -169,7 +175,8 @@ body {
     justify-content: center;
 }
 
-.camera-card video {
+.camera-card video,
+.camera-card .relay-feed {
     width: 100%;
     height: 100%;
     object-fit: cover;
@@ -177,7 +184,12 @@ body {
     display: block;
 }
 
-.camera-card.focused video {
+.camera-card .relay-feed {
+    display: none;
+}
+
+.camera-card.focused video,
+.camera-card.focused .relay-feed {
     object-fit: contain;
 }
 
