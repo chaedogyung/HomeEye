@@ -62,11 +62,24 @@
         </div>
     </div>
 
-    <!-- 하단 링크 (로그인/설정) -->
-    <div class="footer">
-        <!-- 계정 연동이나 설정을 위한 페이지 링크 -->
+    <!-- 최근 CCTV 접속·송출 이력 영역 (device_access_log) -->
+    <div id="accessLogSection" style="display:none; padding: 20px; background-color: rgba(255,255,255,0.08); border-radius: 12px; margin-top: 16px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+            <h3 style="color: white; margin: 0; font-size: 1.05rem;"><i class="fa-solid fa-clock-rotate-left"></i> 최근 CCTV 접속·송출 이력</h3>
+            <button id="btnRefreshLogs" type="button" style="padding: 5px 10px; border: 1px solid rgba(255,255,255,0.25); border-radius: 6px; background: rgba(255,255,255,0.1); color: #e2e8f0; font-size: 0.8rem; cursor: pointer;">
+                <i class="fa-solid fa-rotate-right"></i> 새로고침
+            </button>
+        </div>
+        <div id="accessLogContainer" style="display: flex; flex-direction: column; gap: 8px; max-height: 240px; overflow-y: auto;">
+            <!-- 접속 이력이 자바스크립트로 렌더링됩니다 -->
+        </div>
+    </div>
+
+    <!-- 하단 링크 (로그인/로그아웃/원격 전체 로그아웃) -->
+    <div class="footer" style="display: flex; justify-content: center; gap: 18px; flex-wrap: wrap;">
         <a th:href="@{/login}" class="footer-link" id="loginLink">로그인 및 회원가입</a>
         <a href="#" class="footer-link" id="logoutLink" style="display: none;">로그아웃</a>
+        <a href="#" class="footer-link" id="logoutAllLink" style="display: none; color: #fca5a5;">모든 기기 원격 로그아웃</a>
     </div>
 
 </div>
