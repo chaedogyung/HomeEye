@@ -1,12 +1,32 @@
+/**
+ * HomeEye 메인 홈 화면 스크립트 (index.js)
+ *
+ * 주요 역할:
+ * 1. 서버 세션 및 기기 식별 쿠키 초기화 (/bff/session/init)
+ * 2. 등록된 기기의 역할(CAMERA / MONITOR)에 따른 자동 진입 및 모드 선택
+ * 3. DOM XSS 방지를 위해 동적 텍스트는 textContent로만 렌더링
+ * 4. 현재 기기 로그아웃 및 전체 기기 원격 로그아웃(/bff/auth/logout, /bff/auth/logout-all) 처리
+ * 5. 최근 CCTV 접속 이력(/bff/logs/recent) 조회 및 화면 표시
+ */
 document.addEventListener("DOMContentLoaded", function () {
     const btnCamera = document.getElementById("btnCamera");
     const btnViewer = document.getElementById("btnViewer");
     const loginLink = document.getElementById("loginLink");
     const logoutLink = document.getElementById("logoutLink");
+    const logoutAllLink = document.getElementById("logoutAllLink");
+    const btnRefreshLogs = document.getElementById("btnRefreshLogs");
 
     const ROLE_ROUTE = {
         CAMERA:  { url: '/camera', label: '카메라 송출 화면' },
         MONITOR: { url: '/viewer', label: 'CCTV 뷰어 화면' }
+    };
+
+    const EVENT_LABEL = {
+        CAMERA_ON:      { text: '카메라 송출 시작', color: '#4ade80' },
+        CAMERA_OFF:     { text: '카메라 송출 종료', color: '#94a3b8' },
+        VIEWER_JOIN:    { text: '뷰어 접속',       color: '#60a5fa' },
+        VIEWER_LEAVE:   { text: '뷰어 종료',       color: '#94a3b8' },
+        RELAY_FALLBACK: { text: '서버 중계 전환',   color: '#fbbf24' }
     };
 
     let isAuthenticated = false;
@@ -35,12 +55,14 @@ document.addEventListener("DOMContentLoaded", function () {
         isAuthenticated = Boolean(data && data.authenticated);
         if (!isAuthenticated) {
             if (logoutLink) logoutLink.style.display = 'none';
+            if (logoutAllLink) logoutAllLink.style.display = 'none';
             if (loginLink) loginLink.style.display = 'inline-block';
             return;
         }
 
         if (loginLink) loginLink.style.display = 'none';
         if (logoutLink) logoutLink.style.display = 'inline-block';
+        if (logoutAllLink) logoutAllLink.style.display = 'inline-block';
 
         myDevice = data.currentDevice || null;
         if (myDevice && ROLE_ROUTE[myDevice.deviceRole]) {
@@ -51,8 +73,10 @@ document.addEventListener("DOMContentLoaded", function () {
         }
 
         renderDeviceList(data.devices || []);
+        loadRecentAccessLogs();
     }).catch(() => {
         if (logoutLink) logoutLink.style.display = 'none';
+        if (logoutAllLink) logoutAllLink.style.display = 'none';
         if (loginLink) loginLink.style.display = 'inline-block';
     });
 
@@ -152,8 +176,22 @@ document.addEventListener("DOMContentLoaded", function () {
             titleRow.appendChild(document.createTextNode(`${device.deviceName}${isCurrent ? ' (현재 기기)' : ''}`));
 
             const roleRow = document.createElement('div');
-            roleRow.style = 'font-size: 0.85rem; color: #ccc;';
-            roleRow.textContent = `역할: ${roleText}`;
+            roleRow.style = 'font-size: 0.85rem; color: #ccc; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;';
+            const roleSpan = document.createElement('span');
+            roleSpan.textContent = `역할: ${roleText}`;
+            roleRow.appendChild(roleSpan);
+
+            if (device.deviceRole === 'CAMERA') {
+                const statusBadge = document.createElement('span');
+                if (device.online) {
+                    statusBadge.textContent = '● 실시간 송출 중';
+                    statusBadge.style = 'font-size: 0.78rem; font-weight: bold; color: #4ade80; background: rgba(34,197,94,0.18); padding: 2px 8px; border-radius: 999px;';
+                } else {
+                    statusBadge.textContent = '● 오프라인';
+                    statusBadge.style = 'font-size: 0.78rem; color: #94a3b8; background: rgba(148,163,184,0.16); padding: 2px 8px; border-radius: 999px;';
+                }
+                roleRow.appendChild(statusBadge);
+            }
 
             infoWrap.appendChild(titleRow);
             infoWrap.appendChild(roleRow);
@@ -172,10 +210,21 @@ document.addEventListener("DOMContentLoaded", function () {
                 btnGroup.appendChild(enterBtn);
             } else if (device.deviceRole === 'CAMERA') {
                 const connectBtn = document.createElement('button');
-                connectBtn.textContent = 'CCTV 접속';
-                connectBtn.style = 'padding: 8px 12px; border: none; border-radius: 5px; background: #3b82f6; color: white; cursor: pointer; font-weight: bold;';
+                connectBtn.textContent = device.online ? '실시간 보기' : 'CCTV 접속';
+                connectBtn.style = device.online
+                    ? 'padding: 8px 12px; border: none; border-radius: 5px; background: #22c55e; color: white; cursor: pointer; font-weight: bold;'
+                    : 'padding: 8px 12px; border: none; border-radius: 5px; background: #3b82f6; color: white; cursor: pointer; font-weight: bold;';
                 connectBtn.onclick = () => openCameraInViewer(device.deviceToken);
                 btnGroup.appendChild(connectBtn);
+            }
+
+            if (!isCurrent) {
+                const remoteLogoutBtn = document.createElement('button');
+                remoteLogoutBtn.innerHTML = '<i class="fa-solid fa-right-from-bracket"></i>';
+                remoteLogoutBtn.title = '이 기기 원격 로그아웃';
+                remoteLogoutBtn.style = 'padding: 8px 10px; border: 1px solid rgba(251,191,36,0.5); border-radius: 5px; background: rgba(251,191,36,0.15); color: #fcd34d; cursor: pointer;';
+                remoteLogoutBtn.onclick = () => remoteLogoutDevice(device);
+                btnGroup.appendChild(remoteLogoutBtn);
             }
 
             const deleteBtn = document.createElement('button');
@@ -189,6 +238,93 @@ document.addEventListener("DOMContentLoaded", function () {
             listContainer.appendChild(item);
         });
     }
+
+    function loadRecentAccessLogs() {
+        const section = document.getElementById("accessLogSection");
+        const container = document.getElementById("accessLogContainer");
+        if (!section || !container || !isAuthenticated) return;
+
+        fetch('/bff/logs/recent', { method: 'POST' })
+            .then(res => {
+                if (res.status === 401) {
+                    window.location.href = '/login';
+                    return null;
+                }
+                return res.ok ? res.json() : null;
+            })
+            .then(logs => {
+                if (!Array.isArray(logs)) return;
+                section.style.display = 'block';
+                container.innerHTML = '';
+
+                if (logs.length === 0) {
+                    const empty = document.createElement('div');
+                    empty.style = 'font-size: 0.85rem; color: #94a3b8; text-align: center; padding: 12px 0;';
+                    empty.textContent = '아직 기록된 CCTV 송출·접속 이력이 없습니다.';
+                    container.appendChild(empty);
+                    return;
+                }
+
+                logs.forEach(log => {
+                    const meta = EVENT_LABEL[log.eventType] || { text: log.eventType || '이벤트', color: '#e2e8f0' };
+                    const row = document.createElement('div');
+                    row.style = 'padding: 10px 12px; background: rgba(0,0,0,0.22); border-radius: 8px; display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 0.85rem;';
+
+                    const left = document.createElement('div');
+                    left.style = 'min-width: 0; word-break: break-word;';
+
+                    const badge = document.createElement('span');
+                    badge.textContent = meta.text;
+                    badge.style = `font-weight: bold; color: ${meta.color}; margin-right: 8px;`;
+
+                    const dev = document.createElement('span');
+                    dev.style = 'color: #f8fafc;';
+                    dev.textContent = log.deviceName || '기기';
+
+                    const sub = document.createElement('div');
+                    sub.style = 'font-size: 0.76rem; color: #94a3b8; margin-top: 3px;';
+                    const modePart = log.connectionMode ? `[${log.connectionMode}]` : '';
+                    const ipPart = log.clientIp ? ` IP: ${log.clientIp}` : '';
+                    sub.textContent = `${modePart}${ipPart}`.trim();
+
+                    left.appendChild(badge);
+                    left.appendChild(dev);
+                    if (sub.textContent) {
+                        left.appendChild(sub);
+                    }
+
+                    const timeEl = document.createElement('div');
+                    timeEl.style = 'font-size: 0.75rem; color: #cbd5e1; white-space: nowrap; flex-shrink: 0;';
+                    timeEl.textContent = log.createdAt || '';
+
+                    row.appendChild(left);
+                    row.appendChild(timeEl);
+                    container.appendChild(row);
+                });
+            }).catch(() => {});
+    }
+
+    if (btnRefreshLogs) {
+        btnRefreshLogs.addEventListener("click", () => {
+            loadRecentAccessLogs();
+        });
+    }
+
+    // 다른 탭/외부망에서 복귀했을 때 같은 계정의 카메라 온라인 상태와 접속 이력을 최신화
+    document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState !== 'visible' || !isAuthenticated) return;
+        fetch('/bff/devices/list', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({})
+        }).then(res => res.ok ? res.json() : null)
+            .then(devices => {
+                if (Array.isArray(devices)) {
+                    renderDeviceList(devices);
+                }
+            }).catch(() => {});
+        loadRecentAccessLogs();
+    });
 
     // URL에 cameraId를 노출하지 않고 서버 세션에 암호화 토큰 전달 후 /viewer 로 이동
     async function openCameraInViewer(deviceToken) {
@@ -306,6 +442,29 @@ document.addEventListener("DOMContentLoaded", function () {
         }).catch(() => alert("서버 연결 실패"));
     }
 
+    function remoteLogoutDevice(device) {
+        if (!confirm(`'${device.deviceName}' 기기를 원격 로그아웃하고 실시간 연결을 끊으시겠습니까?`)) return;
+
+        fetch('/bff/auth/logout-device', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ deviceToken: device.deviceToken })
+        }).then(async res => {
+            if (res.status === 401) {
+                alert("세션이 만료되었습니다. 다시 로그인해 주세요.");
+                window.location.href = '/login';
+                return;
+            }
+            if (res.ok) {
+                alert(`'${device.deviceName}' 기기가 원격 로그아웃되었습니다.`);
+                window.location.reload();
+            } else {
+                const msg = await res.text();
+                alert(msg || "원격 로그아웃에 실패했습니다.");
+            }
+        }).catch(() => alert("서버 연결 실패"));
+    }
+
     if (logoutLink) {
         logoutLink.addEventListener("click", function (e) {
             e.preventDefault();
@@ -315,6 +474,20 @@ document.addEventListener("DOMContentLoaded", function () {
                     localStorage.removeItem("deviceId");
                     alert("로그아웃 되었습니다.");
                     window.location.reload();
+                });
+        });
+    }
+
+    if (logoutAllLink) {
+        logoutAllLink.addEventListener("click", function (e) {
+            e.preventDefault();
+            if (!confirm("현재 기기를 포함해 이 계정으로 로그인된 모든 기기에서 원격 로그아웃하시겠습니까?")) return;
+            fetch('/bff/auth/logout-all', { method: 'POST' })
+                .finally(() => {
+                    localStorage.removeItem("jwtToken");
+                    localStorage.removeItem("deviceId");
+                    alert("모든 기기에서 원격 로그아웃되었습니다.");
+                    window.location.href = '/login';
                 });
         });
     }
