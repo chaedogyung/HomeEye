@@ -1,3 +1,12 @@
+/**
+ * HomeEye 로그인 / 회원가입 화면 스크립트 (login.js)
+ *
+ * 주요 역할:
+ * 1. 로그인 폼과 회원가입 폼 간 화면 전환 및 안내 메시지 표시
+ * 2. BFF 엔드포인트(/bff/auth/signup, /bff/auth/login)를 통한 인증 처리
+ *    (JWT 및 Refresh Token은 서버 HttpSession에만 저장되어 브라우저에 노출되지 않음)
+ * 3. 서버 유효성 검증 에러 메시지 출력 시 .text()를 사용해 DOM XSS 공격 차단
+ */
 $(document).ready(function () {
 
     // 1. 메시지 출력 헬퍼 함수 (alert 대체)
@@ -64,7 +73,17 @@ $(document).ready(function () {
 
                             const inputField = $('#signupForm').find(inputSelector);
                             if (inputField.length > 0) {
-                                inputField.after(`<div class="validation-error" style="color: #ff6b6b; font-size: 0.85rem; margin-top: 5px; margin-bottom: 15px; text-align: left; padding-left: 15px;">${errors[field]}</div>`);
+                                const $err = $('<div class="validation-error"></div>')
+                                    .css({
+                                        color: '#ff6b6b',
+                                        'font-size': '0.85rem',
+                                        'margin-top': '5px',
+                                        'margin-bottom': '15px',
+                                        'text-align': 'left',
+                                        'padding-left': '15px'
+                                    })
+                                    .text(String(errors[field] ?? ''));
+                                inputField.after($err);
                             }
                         }
                     } catch (e) {
