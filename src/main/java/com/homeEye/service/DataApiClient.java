@@ -38,6 +38,9 @@ public class DataApiClient {
         }
     }
 
+    public record RegisteredDeviceInfo(String deviceId, String deviceName, String deviceRole) {
+    }
+
     public DataApiClient(@Value("${homeeye.data-api.url}") String baseUrl) {
         this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
         this.httpClient = HttpClient.newBuilder()
@@ -77,19 +80,28 @@ public class DataApiClient {
         });
     }
 
-    public String fetchDeviceName(String jwtToken, String deviceId) {
+    public java.util.Optional<RegisteredDeviceInfo> fetchRegisteredDevice(String jwtToken, String deviceId) {
+        if (jwtToken == null || jwtToken.isBlank() || deviceId == null || deviceId.isBlank()) {
+            return java.util.Optional.empty();
+        }
         try {
             ApiResult res = postAuthorized("/api/devices/check", jwtToken, Map.of("deviceId", deviceId));
             if (res.isOk() && res.body() != null && !res.body().isBlank()) {
                 JsonNode node = objectMapper.readTree(res.body());
                 String name = node.hasNonNull("deviceName") ? node.get("deviceName").asString("") : "";
-                if (!name.isBlank()) {
-                    return name;
-                }
+                String role = node.hasNonNull("deviceRole") ? node.get("deviceRole").asString("") : "";
+                return java.util.Optional.of(new RegisteredDeviceInfo(deviceId, name, role));
             }
         } catch (Exception ignored) {
         }
-        return "카메라";
+        return java.util.Optional.empty();
+    }
+
+    public String fetchDeviceName(String jwtToken, String deviceId) {
+        return fetchRegisteredDevice(jwtToken, deviceId)
+                .map(RegisteredDeviceInfo::deviceName)
+                .filter(name -> name != null && !name.isBlank())
+                .orElse("카메라");
     }
 
     private ApiResult sendPost(String path, String jwtToken, Object payload) {

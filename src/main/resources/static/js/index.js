@@ -328,6 +328,11 @@ document.addEventListener("DOMContentLoaded", function () {
 
     // URL에 cameraId를 노출하지 않고 서버 세션에 암호화 토큰 전달 후 /viewer 로 이동
     async function openCameraInViewer(deviceToken) {
+        if (!myDevice || myDevice.deviceRole !== 'MONITOR') {
+            alert("보안 정책상 뷰어(MONITOR)로 등록된 기기에서만 CCTV 화면을 시청할 수 있습니다.\n먼저 이 기기를 뷰어로 등록해 주세요.");
+            registerDevice("MONITOR", "/viewer");
+            return;
+        }
         try {
             await fetch('/bff/viewer/focus', {
                 method: 'POST',

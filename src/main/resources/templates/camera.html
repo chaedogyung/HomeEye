@@ -27,7 +27,7 @@
 
     <!-- 비디오 스트리밍 영역 -->
     <div class="video-container">
-        <video id="cameraFeed" autoplay playsinline muted></video>
+        <video id="cameraFeed" autoplay playsinline muted disablepictureinpicture disableremoteplayback controlslist="nodownload"></video>
         
         <div class="error-message" id="errorMessage">
             <i class="fa-solid fa-video-slash"></i>
@@ -59,7 +59,8 @@
 
 </div>
 
-<!-- 자바스크립트 분리 -->
+<!-- 종단간 암호화(E2EE) 및 카메라 스크립트 -->
+<script th:src="@{/js/e2ee.js}"></script>
 <script th:src="@{/js/camera.js}"></script>
 
 </body>

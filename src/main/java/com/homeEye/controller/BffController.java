@@ -4,6 +4,7 @@ import com.homeEye.handler.SignalingHandler;
 import com.homeEye.security.CryptoUtil;
 import com.homeEye.security.DeviceCookieManager;
 import com.homeEye.security.SessionKeys;
+import com.homeEye.security.WsTicketManager;
 import com.homeEye.security.XssDecode;
 import com.homeEye.service.DataApiClient;
 import jakarta.servlet.http.HttpServletRequest;
@@ -47,6 +48,7 @@ public class BffController {
     private final DeviceCookieManager deviceCookieManager;
     private final CryptoUtil cryptoUtil;
     private final SignalingHandler signalingHandler;
+    private final WsTicketManager wsTicketManager;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Value("${homeeye.webrtc.stun-urls:stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302}")
@@ -404,32 +406,69 @@ public class BffController {
 
     /**
      * 인증된 세션 사용자에게만 서로 다른 네트워크(집 Wi-Fi <-> 외부 LTE/5G) 간 연결용
-     * WebRTC STUN/TURN(UDP/TCP/TLS) 설정 및 서버 중계 폴백 지원 여부를 내려줍니다.
+     * WebRTC STUN/TURN(UDP/TCP/TLS) 설정, 서버 중계 폴백 지원 여부 및
+     * WebSocket 핸드셰이크 1회용 보안 티켓(wsTicket)을 내려줍니다.
      */
     @PostMapping("/webrtc/config")
-    public ResponseEntity<?> getWebRtcConfig(HttpServletRequest request) {
+    public ResponseEntity<?> getWebRtcConfig(@RequestBody(required = false) Map<String, Object> body,
+                                             HttpServletRequest request) {
         HttpSession session = request.getSession(false);
         if (getSessionJwt(session) == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Unauthorized");
         }
 
         String myDeviceId = deviceCookieManager.resolveDeviceId(request).orElse(null);
+        if (myDeviceId == null || myDeviceId.isBlank()) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("message", "등록되지 않은 기기입니다."));
+        }
+
         DataApiClient.ApiResult authCheck = postAuthorizedWithRefresh(session, request, myDeviceId, "/api/auth/validate", null);
         if (authCheck.statusCode() == 401) {
             session.invalidate();
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Unauthorized");
         }
 
+        String requestedRole = (body != null && body.get("role") != null)
+                ? String.valueOf(body.get("role")).trim().toUpperCase(Locale.ROOT)
+                : "";
+        if (!"CAMERA".equals(requestedRole) && !"VIEWER".equals(requestedRole)) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("message", "유효한 연결 역할이 필요합니다."));
+        }
+
         String activeJwt = getSessionJwt(session);
+        Optional<DataApiClient.RegisteredDeviceInfo> registeredOpt =
+                dataApiClient.fetchRegisteredDevice(activeJwt, myDeviceId);
+        if (registeredOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("message", "계정에 등록된 기기만 CCTV 화면에 접근할 수 있습니다."));
+        }
+
+        DataApiClient.RegisteredDeviceInfo registered = registeredOpt.get();
+        String expectedDbRole = "CAMERA".equals(requestedRole) ? "CAMERA" : "MONITOR";
+        if (!expectedDbRole.equalsIgnoreCase(registered.deviceRole())) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("message", "이 기기의 등록된 역할과 요청한 화면 모드가 일치하지 않습니다."));
+        }
+
+        String wsTicket = wsTicketManager.issueTicket(
+                session.getId(),
+                getSessionEmail(session),
+                myDeviceId,
+                requestedRole,
+                resolveClientIp(request)
+        );
+
         Map<String, Object> payload = new HashMap<>();
         payload.put("iceServers", buildIceServers());
         payload.put("iceCandidatePoolSize", 4);
         payload.put("relaySupported", true);
+        payload.put("e2eeRequired", true);
+        payload.put("wsTicket", wsTicket);
 
-        if (myDeviceId != null && activeJwt != null) {
-            String name = XssDecode.decodeSafe(dataApiClient.fetchDeviceName(activeJwt, myDeviceId));
-            payload.put("deviceName", (name == null || name.isBlank()) ? "카메라" : name);
-        }
+        String safeName = XssDecode.decodeSafe(registered.deviceName());
+        payload.put("deviceName", (safeName == null || safeName.isBlank())
+                ? ("CAMERA".equals(requestedRole) ? "카메라" : "뷰어")
+                : safeName);
 
         return ResponseEntity.ok(payload);
     }

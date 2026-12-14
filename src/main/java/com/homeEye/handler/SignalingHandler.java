@@ -22,13 +22,33 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
+/**
+ * HomeEye 실시간 WebRTC 시그널링 및 E2EE 암호화 중계 핸들러입니다.
+ *
+ * 보안 방어 계층:
+ * 1. peerToken을 (roomId | sessionId | deviceId)로 AES-256-GCM 바인딩하여 타 계정/타 세션 토큰 재사용 차단
+ * 2. WebRTC Offer/Answer SDP에서 DTLS-SRTP(a=fingerprint:sha-256) 필수 검증 및 비암호화 SDES 다운그레이드 차단
+ * 3. 평문 relay_frame 전면 차단 — 오직 ECDH+AES-256-GCM 종단간 암호화(relay_frame_e2ee)만 중계
+ * 4. 스트리밍 중 주기적 토큰 재검증(/api/auth/validate)으로 원격 로그아웃/만료 세션 즉시 절단
+ * 5. 세션별 초당 메시지 빈도 제한(Rate Limit)으로 시그널링 플러딩 방어
+ */
 @Component
 @RequiredArgsConstructor
 public class SignalingHandler extends TextWebSocketHandler {
 
     private static final String ROLE_CAMERA = "CAMERA";
     private static final String ROLE_VIEWER = "VIEWER";
+    private static final long REVALIDATE_INTERVAL_MS = 60_000L;
+    private static final int MAX_MESSAGES_PER_SECOND = 45;
+    private static final int MAX_ENCRYPTED_FRAME_B64_LEN = 420_000;
+    private static final Pattern BASE64_PATTERN = Pattern.compile("^[A-Za-z0-9+/=_-]+$");
+
+    private static final Set<String> ALLOWED_TYPES = Set.of(
+            "camera_ready", "viewer_ready", "offer", "answer", "candidate",
+            "ice_restart", "relay_start", "relay_stop", "e2ee_key", "relay_frame_e2ee"
+    );
 
     private final CryptoUtil cryptoUtil;
     private final DataApiClient dataApiClient;
@@ -100,11 +120,14 @@ public class SignalingHandler extends TextWebSocketHandler {
         final WebSocketSession session;
         final String roomId;
         final String deviceId;
-        final String peerToken; // 브라우저에 노출되는 AES-256-GCM 암호화 식별자
+        final String peerToken; // (roomId|sessionId|deviceId) AES-256-GCM 암호화 식별자
         final String role;
         final String deviceName;
         final String jwtToken;
         final String clientIp;
+        volatile long lastValidatedAt;
+        long rateWindowStartMs;
+        int rateWindowCount;
 
         PeerSession(WebSocketSession session,
                     String roomId,
@@ -122,6 +145,20 @@ public class SignalingHandler extends TextWebSocketHandler {
             this.deviceName = deviceName;
             this.jwtToken = jwtToken;
             this.clientIp = clientIp;
+            this.lastValidatedAt = System.currentTimeMillis();
+            this.rateWindowStartMs = this.lastValidatedAt;
+            this.rateWindowCount = 0;
+        }
+
+        synchronized boolean allowMessage() {
+            long now = System.currentTimeMillis();
+            if (now - rateWindowStartMs >= 1000L) {
+                rateWindowStartMs = now;
+                rateWindowCount = 1;
+                return true;
+            }
+            rateWindowCount++;
+            return rateWindowCount <= MAX_MESSAGES_PER_SECOND;
         }
     }
 
@@ -146,8 +183,8 @@ public class SignalingHandler extends TextWebSocketHandler {
             deviceName = ROLE_CAMERA.equals(role) ? "카메라" : "뷰어";
         }
 
-        // 브라우저에는 원본 deviceId 대신 AES-256-GCM 암호화된 peerToken만 전달
-        String peerToken = cryptoUtil.encrypt(deviceId);
+        // 방 + 세션 + 기기 ID를 함께 묶어 AES-256-GCM 암호화 (타 세션/타 방 토큰 재사용 원천 차단)
+        String peerToken = cryptoUtil.encrypt(roomId + "|" + session.getId() + "|" + deviceId);
         PeerSession peer = new PeerSession(session, roomId, deviceId, peerToken, role, deviceName, jwtToken, clientIp);
         Map<String, PeerSession> room = rooms.computeIfAbsent(roomId, k -> new ConcurrentHashMap<>());
 
@@ -180,7 +217,6 @@ public class SignalingHandler extends TextWebSocketHandler {
         );
 
         if (ROLE_CAMERA.equals(role)) {
-            // 접속 중인 모든 뷰어에게 새 카메라 등장 알림 (암호화된 peerToken만 전송)
             ObjectNode readyMsg = objectMapper.createObjectNode();
             readyMsg.put("type", "camera_ready");
             readyMsg.put("fromPeerToken", peer.peerToken);
@@ -193,7 +229,6 @@ public class SignalingHandler extends TextWebSocketHandler {
                 }
             }
         } else if (ROLE_VIEWER.equals(role)) {
-            // 1) 뷰어에게 현재 온라인 카메라 목록 전달 (암호화된 peerToken + 선택 포커스 토큰)
             ObjectNode listMsg = objectMapper.createObjectNode();
             listMsg.put("type", "camera_list");
             ArrayNode cameras = objectMapper.createArrayNode();
@@ -217,7 +252,6 @@ public class SignalingHandler extends TextWebSocketHandler {
             }
             sendText(session, objectMapper.writeValueAsString(listMsg));
 
-            // 2) 온라인 상태인 모든 카메라에게 뷰어 접속 알림 (각 카메라가 이 뷰어에게 offer 전송)
             ObjectNode viewerReadyMsg = objectMapper.createObjectNode();
             viewerReadyMsg.put("type", "viewer_ready");
             viewerReadyMsg.put("fromPeerToken", peer.peerToken);
@@ -236,6 +270,11 @@ public class SignalingHandler extends TextWebSocketHandler {
         PeerSession sender = sessionIndex.get(session.getId());
         if (sender == null) return;
 
+        // 비정상 메시지 플러딩 차단
+        if (!sender.allowMessage()) {
+            return;
+        }
+
         Map<String, PeerSession> room = rooms.get(sender.roomId);
         if (room == null) return;
 
@@ -250,27 +289,48 @@ public class SignalingHandler extends TextWebSocketHandler {
         ObjectNode obj = (ObjectNode) parsed;
         String type = obj.hasNonNull("type") ? obj.get("type").asString("") : "";
 
-        // 외부망(LTE/5G/터널) 유휴 연결 끊김 방지를 위한 하트비트 응답
+        // 하트비트 + 주기적 토큰 유효성 재검증 (원격 로그아웃/만료 시 스트리밍 즉시 절단)
         if ("ping".equals(type)) {
+            if (!revalidateSessionIfDue(sender)) {
+                sendText(session, "{\"type\":\"session_revoked\"}");
+                closeQuietly(session);
+                return;
+            }
             sendText(session, "{\"type\":\"pong\"}");
             return;
         }
 
-        // 허용된 시그널링 메시지 타입만 중계
-        if (!Set.of("camera_ready", "viewer_ready", "offer", "answer", "candidate",
-                "ice_restart", "relay_start", "relay_stop", "relay_frame").contains(type)) {
+        if (!ALLOWED_TYPES.contains(type)) {
             return;
         }
 
         String targetPeerToken = obj.hasNonNull("targetPeerToken") ? obj.get("targetPeerToken").asString("") : null;
 
-        // 서버 중계 스트리밍(relay_frame / relay_start / relay_stop)은 반드시 1:1 대상 지정 및 역할/이미지 XSS 검증
-        if ("relay_frame".equals(type)) {
+        // 1. WebRTC Offer / Answer DTLS-SRTP 암호화 강제 검증 (비암호화 다운그레이드/MITM 차단)
+        if ("offer".equals(type) || "answer".equals(type)) {
+            if (targetPeerToken == null || targetPeerToken.isBlank() || !isValidEncryptedSdp(obj.get("sdp"))) {
+                return;
+            }
+        }
+
+        // 2. ECDH P-256 종단간 암호화 공개키 교환(e2ee_key) 엄격 검증
+        if ("e2ee_key".equals(type)) {
+            if (targetPeerToken == null || targetPeerToken.isBlank()) {
+                return;
+            }
+            ObjectNode cleanJwk = sanitizeEcPublicJwk(obj.get("jwk"));
+            if (cleanJwk == null) {
+                return;
+            }
+            obj.set("jwk", cleanJwk);
+        }
+
+        // 3. 종단간 암호화 서버 중계 프레임(relay_frame_e2ee) 검증 — 평문 이미지 전송 완전 불가
+        if ("relay_frame_e2ee".equals(type)) {
             if (!ROLE_CAMERA.equals(sender.role) || targetPeerToken == null || targetPeerToken.isBlank()) {
                 return;
             }
-            String frameData = obj.hasNonNull("data") ? obj.get("data").asString("") : null;
-            if (!XssDecode.isSafeRelayImageDataUrl(frameData)) {
+            if (!isValidEncryptedRelayFrame(obj)) {
                 return;
             }
         } else if ("relay_start".equals(type) || "relay_stop".equals(type)) {
@@ -283,7 +343,7 @@ public class SignalingHandler extends TextWebSocketHandler {
                         sender.deviceId,
                         sender.deviceName,
                         "RELAY_FALLBACK",
-                        "SERVER_RELAY",
+                        "SERVER_RELAY_E2EE",
                         sender.clientIp
                 );
             }
@@ -300,19 +360,25 @@ public class SignalingHandler extends TextWebSocketHandler {
 
         String outgoing = objectMapper.writeValueAsString(obj);
 
-        // targetPeerToken이 지정된 경우 서버에서 복호화하여 같은 계정 방의 해당 기기(상대 역할)에만 1:1 전달
+        // targetPeerToken이 지정된 경우 서버에서 복호화하여 (방 + 세션ID + 기기ID) 정확 일치 대상에만 1:1 전달
         if (targetPeerToken != null && !targetPeerToken.isBlank()) {
-            Optional<String> targetDeviceIdOpt = cryptoUtil.tryDecrypt(targetPeerToken);
-            if (targetDeviceIdOpt.isEmpty()) {
-                return; // 변조되거나 잘못된 토큰은 무시
+            Optional<String> decryptedOpt = cryptoUtil.tryDecrypt(targetPeerToken);
+            if (decryptedOpt.isEmpty()) {
+                return;
             }
-            String targetDeviceId = targetDeviceIdOpt.get();
-            for (PeerSession target : room.values()) {
-                if (!target.session.getId().equals(session.getId())
-                        && !sender.role.equals(target.role)
-                        && targetDeviceId.equals(target.deviceId)) {
-                    sendText(target.session, outgoing);
-                }
+            String[] parts = decryptedOpt.get().split("\\|", 3);
+            if (parts.length != 3 || !sender.roomId.equals(parts[0])) {
+                return; // 타 방 토큰 또는 변조 토큰 차단
+            }
+            String targetSessionId = parts[1];
+            String targetDeviceId = parts[2];
+
+            PeerSession target = room.get(targetSessionId);
+            if (target != null
+                    && !target.session.getId().equals(session.getId())
+                    && !sender.role.equals(target.role)
+                    && targetDeviceId.equals(target.deviceId)) {
+                sendText(target.session, outgoing);
             }
             return;
         }
@@ -385,6 +451,92 @@ public class SignalingHandler extends TextWebSocketHandler {
         }
     }
 
+    private boolean revalidateSessionIfDue(PeerSession peer) {
+        long now = System.currentTimeMillis();
+        if (now - peer.lastValidatedAt < REVALIDATE_INTERVAL_MS) {
+            return true;
+        }
+        peer.lastValidatedAt = now;
+        if (peer.jwtToken == null || peer.jwtToken.isBlank()) {
+            return false;
+        }
+        DataApiClient.ApiResult check = dataApiClient.postAuthorized("/api/auth/validate", peer.jwtToken, null);
+        return check.statusCode() != 401;
+    }
+
+    /**
+     * WebRTC SDP에 DTLS-SRTP 지문(a=fingerprint:sha-256)이 반드시 존재하고
+     * 취약한 구형 평문 키교환(a=crypto:)이 없는지 검증합니다.
+     */
+    private boolean isValidEncryptedSdp(JsonNode sdpNode) {
+        if (sdpNode == null || !sdpNode.isObject()) {
+            return false;
+        }
+        String sdpText = sdpNode.hasNonNull("sdp") ? sdpNode.get("sdp").asString("") : "";
+        if (sdpText.isBlank() || sdpText.length() > 64_000) {
+            return false;
+        }
+        String lower = sdpText.toLowerCase(Locale.ROOT);
+        if (!lower.contains("a=fingerprint:sha-256 ")) {
+            return false;
+        }
+        if (lower.contains("\na=crypto:") || lower.startsWith("a=crypto:")) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * ECDH P-256 공개키(JWK)의 필수 필드(kty, crv, x, y)만 추출해 위변조 필드를 제거합니다.
+     */
+    private ObjectNode sanitizeEcPublicJwk(JsonNode jwkNode) {
+        if (jwkNode == null || !jwkNode.isObject()) {
+            return null;
+        }
+        String kty = jwkNode.hasNonNull("kty") ? jwkNode.get("kty").asString("") : "";
+        String crv = jwkNode.hasNonNull("crv") ? jwkNode.get("crv").asString("") : "";
+        String x = jwkNode.hasNonNull("x") ? jwkNode.get("x").asString("") : "";
+        String y = jwkNode.hasNonNull("y") ? jwkNode.get("y").asString("") : "";
+
+        if (!"EC".equals(kty) || !"P-256".equals(crv)) {
+            return null;
+        }
+        if (x.length() < 32 || x.length() > 128 || y.length() < 32 || y.length() > 128) {
+            return null;
+        }
+        if (!BASE64_PATTERN.matcher(x).matches() || !BASE64_PATTERN.matcher(y).matches()) {
+            return null;
+        }
+
+        ObjectNode clean = objectMapper.createObjectNode();
+        clean.put("kty", "EC");
+        clean.put("crv", "P-256");
+        clean.put("x", x);
+        clean.put("y", y);
+        return clean;
+    }
+
+    /**
+     * 종단간 암호화된 중계 프레임(relay_frame_e2ee) 구조 검증.
+     * 서버는 암호문(ct)을 복호화할 수 없으며 형식·크기·리플레이 시퀀스 구조만 검사합니다.
+     */
+    private boolean isValidEncryptedRelayFrame(ObjectNode obj) {
+        String iv = obj.hasNonNull("iv") ? obj.get("iv").asString("") : "";
+        String ct = obj.hasNonNull("ct") ? obj.get("ct").asString("") : "";
+        long seq = obj.hasNonNull("seq") ? obj.get("seq").asLong(-1L) : -1L;
+
+        if (seq <= 0) {
+            return false;
+        }
+        if (iv.length() < 16 || iv.length() > 32 || !BASE64_PATTERN.matcher(iv).matches()) {
+            return false;
+        }
+        if (ct.length() < 24 || ct.length() > MAX_ENCRYPTED_FRAME_B64_LEN || !BASE64_PATTERN.matcher(ct).matches()) {
+            return false;
+        }
+        return true;
+    }
+
     private void sendText(WebSocketSession session, String payload) {
         if (session == null || !session.isOpen()) return;
         synchronized (session) {
@@ -400,5 +552,3 @@ public class SignalingHandler extends TextWebSocketHandler {
         return (value instanceof String s && !s.isBlank()) ? s : null;
     }
 }
-
-

@@ -23,6 +23,10 @@ document.addEventListener("DOMContentLoaded", function () {
     const btnScreenShare = document.getElementById("btnScreenShare");
     const btnTestStream = document.getElementById("btnTestStream");
 
+    if (window.HomeEyeE2EE && typeof window.HomeEyeE2EE.protectMediaElement === 'function') {
+        window.HomeEyeE2EE.protectMediaElement(videoElement);
+    }
+
     let deviceName = "카메라";
     let currentStream = null;
     let currentBadgeLabel = "송출 중";
@@ -32,11 +36,17 @@ document.addEventListener("DOMContentLoaded", function () {
 
     // WebRTC & WebSocket 관련 변수 (암호화된 peerToken별 1:1 관리)
     let signalingSocket = null;
+    let pendingWsTicket = null;
     let heartbeatTimer = null;
     let reconnectTimer = null;
     let reconnectAttempt = 0;
     let sessionKeepAliveTimer = null;
     let wakeLockSentinel = null;
+
+    // 종단간 암호화(ECDH P-256 + AES-256-GCM) 상태
+    let e2eeSession = null;
+    const e2eePeers = new Map(); // viewerPeerToken -> { aesKey, sasCode, sendSeq, lastRecvSeq }
+    const e2eeKeySent = new Set(); // viewerPeerToken
 
     let iceServersConfig = {
         iceServers: [
@@ -49,11 +59,12 @@ document.addEventListener("DOMContentLoaded", function () {
     const pendingCandidates = new Map(); // viewerPeerToken -> RTCIceCandidateInit[]
     const remoteAudios = new Map(); // viewerPeerToken -> HTMLAudioElement
 
-    // 외부망(엄격한 5G CGNAT/방화벽)에서 WebRTC가 차단된 뷰어용 서버 중계 폴백
+    // 외부망(엄격한 5G CGNAT/방화벽)에서 WebRTC가 차단된 뷰어용 E2EE 서버 중계 폴백
     const relayViewers = new Set(); // viewerPeerToken
     let relayTimer = null;
     let relayCanvas = null;
     let relayCtx = null;
+    let isEncodingRelayFrame = false;
 
     function updateStatusBadge(customText) {
         if (!statusBadge) return;
@@ -62,13 +73,33 @@ document.addEventListener("DOMContentLoaded", function () {
             return;
         }
         statusBadge.style.display = 'flex';
+        statusBadge.textContent = '';
+
+        const icon = document.createElement('i');
         if (customText) {
-            statusBadge.innerHTML = `<i class="fa-solid fa-circle-notch fa-spin" style="color:#f59e0b;"></i> ${customText}`;
+            icon.className = 'fa-solid fa-circle-notch fa-spin';
+            icon.style.color = '#f59e0b';
+            statusBadge.appendChild(icon);
+            statusBadge.appendChild(document.createTextNode(' ' + customText));
             return;
         }
+
+        icon.className = 'fa-solid fa-circle';
+        icon.style.color = 'red';
+        statusBadge.appendChild(icon);
+
         const activeViewers = new Set([...peerConnections.keys(), ...relayViewers]);
-        const viewerSuffix = activeViewers.size > 0 ? ` · 시청 ${activeViewers.size}` : '';
-        statusBadge.innerHTML = `<i class="fa-solid fa-circle" style="color:red;"></i> ${currentBadgeLabel}${viewerSuffix}`;
+        let suffix = '';
+        if (activeViewers.size === 1) {
+            const onlyToken = activeViewers.values().next().value;
+            const peerCtx = e2eePeers.get(onlyToken);
+            suffix = peerCtx ? ` · 시청 1 · E2EE ${peerCtx.sasCode}` : ' · 시청 1';
+        } else if (activeViewers.size > 1) {
+            suffix = ` · 시청 ${activeViewers.size} · E2EE`;
+        } else {
+            suffix = ' · E2EE 대기';
+        }
+        statusBadge.appendChild(document.createTextNode(' ' + currentBadgeLabel + suffix));
     }
 
     // 집에서 거치한 스마트폰 화면이 꺼져 송출이 중단되지 않도록 Wake Lock 요청
@@ -90,12 +121,29 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
-    // 인증된 서버 세션에서 WebRTC 설정 및 기기 이름 로드
+    // 인증된 서버 세션에서 WebRTC 설정, 1회용 WebSocket 티켓(wsTicket) 및 기기 이름 로드
     async function loadSessionConfig() {
-        const res = await fetch('/bff/webrtc/config', { method: 'POST' });
+        const res = await fetch('/bff/webrtc/config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ role: 'CAMERA' })
+        });
         if (res.status === 401) {
+            isStopping = true;
             alert("로그인이 필요합니다.");
             window.location.href = '/login';
+            return false;
+        }
+        if (res.status === 403) {
+            isStopping = true;
+            let msg = "카메라로 등록된 기기에서만 송출할 수 있습니다.";
+            try {
+                const errData = await res.json();
+                if (errData && errData.message) msg = errData.message;
+            } catch (_) {
+            }
+            alert(msg);
+            window.location.href = '/';
             return false;
         }
         if (res.ok) {
@@ -109,8 +157,33 @@ document.addEventListener("DOMContentLoaded", function () {
             if (data.deviceName) {
                 deviceName = data.deviceName;
             }
+            if (data.wsTicket) {
+                pendingWsTicket = data.wsTicket;
+            }
+            return true;
         }
-        return true;
+        return false;
+    }
+
+    async function ensureE2eeSession() {
+        if (!window.HomeEyeE2EE || !window.HomeEyeE2EE.isSupported()) {
+            return null;
+        }
+        if (!e2eeSession) {
+            e2eeSession = await window.HomeEyeE2EE.createSession();
+        }
+        return e2eeSession;
+    }
+
+    async function sendE2eePublicKey(viewerToken) {
+        const session = await ensureE2eeSession();
+        if (!session) return;
+        e2eeKeySent.add(viewerToken);
+        sendSignal({
+            type: 'e2ee_key',
+            targetPeerToken: viewerToken,
+            jwk: session.publicJwk
+        });
     }
 
     function sendSignal(payload) {
@@ -177,7 +250,7 @@ document.addEventListener("DOMContentLoaded", function () {
         }, delay);
     }
 
-    // 서버 중계 스트리밍 폴백 루프 (요청한 뷰어가 있을 때만 동작)
+    // 종단간 암호화(AES-256-GCM) 서버 중계 스트리밍 폴백 루프 (E2EE 키가 확립된 뷰어에만 암호문 전송)
     function ensureRelayLoop() {
         if (relayTimer || relayViewers.size === 0) return;
         if (!relayCanvas) {
@@ -190,7 +263,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 stopRelayLoop();
                 return;
             }
-            if (!signalingSocket || signalingSocket.readyState !== WebSocket.OPEN) {
+            if (isEncodingRelayFrame || !signalingSocket || signalingSocket.readyState !== WebSocket.OPEN) {
                 return;
             }
             // 네트워크 혼잡 시 버퍼 누적 방지
@@ -211,17 +284,38 @@ document.addEventListener("DOMContentLoaded", function () {
                 relayCanvas.height = targetH;
             }
 
+            isEncodingRelayFrame = true;
             try {
                 relayCtx.drawImage(videoElement, 0, 0, targetW, targetH);
-                const frameData = relayCanvas.toDataURL('image/jpeg', 0.62);
-                relayViewers.forEach((viewerToken) => {
-                    sendSignal({
-                        type: 'relay_frame',
-                        targetPeerToken: viewerToken,
-                        data: frameData
-                    });
-                });
+                relayCanvas.toBlob(async (blob) => {
+                    try {
+                        if (!blob || relayViewers.size === 0 || !window.HomeEyeE2EE) {
+                            return;
+                        }
+                        const plainBuffer = await blob.arrayBuffer();
+                        const targets = Array.from(relayViewers);
+                        for (const viewerToken of targets) {
+                            const peerCtx = e2eePeers.get(viewerToken);
+                            // E2EE 키가 아직 확립되지 않은 뷰어에게는 절대 평문 프레임을 보내지 않음
+                            if (!peerCtx) {
+                                continue;
+                            }
+                            const enc = await window.HomeEyeE2EE.encryptFrame(peerCtx, plainBuffer);
+                            sendSignal({
+                                type: 'relay_frame_e2ee',
+                                targetPeerToken: viewerToken,
+                                iv: enc.iv,
+                                seq: enc.seq,
+                                ct: enc.ct
+                            });
+                        }
+                    } catch (_) {
+                    } finally {
+                        isEncodingRelayFrame = false;
+                    }
+                }, 'image/jpeg', 0.62);
             } catch (_) {
+                isEncodingRelayFrame = false;
             }
         }, 160);
     }
@@ -231,11 +325,15 @@ document.addEventListener("DOMContentLoaded", function () {
             clearInterval(relayTimer);
             relayTimer = null;
         }
+        isEncodingRelayFrame = false;
     }
 
     function startRelayForViewer(viewerToken) {
         closePeerConnection(viewerToken);
         relayViewers.add(viewerToken);
+        if (!e2eeKeySent.has(viewerToken)) {
+            sendE2eePublicKey(viewerToken);
+        }
         ensureRelayLoop();
         updateStatusBadge();
     }
@@ -248,8 +346,8 @@ document.addEventListener("DOMContentLoaded", function () {
         updateStatusBadge();
     }
 
-    // 2. 시그널링 서버(WebSocket) 연결 (계정/기기 ID는 서버 세션·HttpOnly 쿠키로 자동 인증)
-    function connectSignalingServer() {
+    // 2. 시그널링 서버(WebSocket) 연결 (1회용 wsTicket + 서버 세션 + HttpOnly 쿠키 + Origin 검증)
+    async function connectSignalingServer() {
         if (isStopping) return;
         clearSocketTimers();
         if (signalingSocket && (signalingSocket.readyState === WebSocket.OPEN || signalingSocket.readyState === WebSocket.CONNECTING)) {
@@ -260,8 +358,26 @@ document.addEventListener("DOMContentLoaded", function () {
             }
         }
 
+        if (!pendingWsTicket) {
+            const ok = await loadSessionConfig();
+            if (!ok || !pendingWsTicket || isStopping) {
+                if (!isStopping) scheduleReconnect();
+                return;
+            }
+        }
+        const ticket = pendingWsTicket;
+        pendingWsTicket = null;
+
+        // 새 연결마다 새로운 임시 ECDH 키쌍 생성 (Forward Secrecy)
+        e2eeSession = null;
+        e2eePeers.clear();
+        e2eeKeySent.clear();
+        await ensureE2eeSession();
+
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const ws = new WebSocket(protocol + '//' + window.location.host + '/signaling?role=CAMERA');
+        const wsUrl = protocol + '//' + window.location.host
+            + '/signaling?role=CAMERA&ticket=' + encodeURIComponent(ticket);
+        const ws = new WebSocket(wsUrl);
         signalingSocket = ws;
 
         ws.onopen = () => {
@@ -281,15 +397,37 @@ document.addEventListener("DOMContentLoaded", function () {
                 return;
             }
             if (message.type === 'pong') return;
+            if (message.type === 'session_revoked') {
+                cleanupCameraSession();
+                alert("다른 기기에서 원격 로그아웃되었거나 세션이 만료되었습니다.");
+                window.location.href = '/login';
+                return;
+            }
 
             const viewerToken = message.fromPeerToken;
             if (!viewerToken) return;
 
-            if (message.type === 'viewer_ready') {
+            if (message.type === 'e2ee_key') {
+                try {
+                    const session = await ensureE2eeSession();
+                    if (!session) return;
+                    if (!e2eeKeySent.has(viewerToken)) {
+                        await sendE2eePublicKey(viewerToken);
+                    }
+                    const peerCtx = await window.HomeEyeE2EE.derivePeerContext(session, message.jwk);
+                    e2eePeers.set(viewerToken, peerCtx);
+                    updateStatusBadge();
+                } catch (_) {
+                }
+            } else if (message.type === 'viewer_ready') {
                 stopRelayForViewer(viewerToken);
+                await sendE2eePublicKey(viewerToken);
                 await createOfferForViewer(viewerToken, false);
             } else if (message.type === 'ice_restart') {
                 stopRelayForViewer(viewerToken);
+                if (!e2eeKeySent.has(viewerToken)) {
+                    await sendE2eePublicKey(viewerToken);
+                }
                 await createOfferForViewer(viewerToken, Boolean(message.forceRelay));
             } else if (message.type === 'relay_start') {
                 startRelayForViewer(viewerToken);
@@ -328,6 +466,9 @@ document.addEventListener("DOMContentLoaded", function () {
             } else if (message.type === 'viewer_disconnected') {
                 closePeerConnection(viewerToken);
                 stopRelayForViewer(viewerToken);
+                e2eePeers.delete(viewerToken);
+                e2eeKeySent.delete(viewerToken);
+                updateStatusBadge();
             }
         };
 
@@ -343,6 +484,8 @@ document.addEventListener("DOMContentLoaded", function () {
             clearSocketTimers();
             stopRelayLoop();
             relayViewers.clear();
+            e2eePeers.clear();
+            e2eeKeySent.clear();
             closeAllPeerConnections();
             if (!isStopping && currentStream) {
                 scheduleReconnect();

@@ -23,13 +23,16 @@ document.addEventListener("DOMContentLoaded", function () {
 
     let focusedPeerToken = null;
     let signalingSocket = null;
+    let pendingWsTicket = null;
     let heartbeatTimer = null;
     let reconnectTimer = null;
+    let sessionKeepAliveTimer = null;
     let reconnectAttempt = 0;
     let isStopping = false;
     let relaySupported = true;
+    let e2eeSession = null;
 
-    // cameraPeerToken (암호화 토큰) -> { peerToken, deviceName, pc, pendingCandidates, localAudioStream, connected, mode, retryStage, connectTimer, els }
+    // cameraPeerToken (암호화 토큰) -> { peerToken, deviceName, pc, pendingCandidates, localAudioStream, connected, mode, retryStage, connectTimer, e2eeCtx, e2eeKeySent, lastRelayObjectUrl, els }
     const peers = new Map();
 
     let iceServersConfig = {
@@ -40,12 +43,29 @@ document.addEventListener("DOMContentLoaded", function () {
         iceCandidatePoolSize: 4
     };
 
-    // 인증된 서버 세션에서 WebRTC ICE/TURN 설정 및 서버 중계 폴백 지원 여부 로드
+    // 인증된 서버 세션에서 WebRTC ICE/TURN 설정, 1회용 wsTicket 및 서버 중계 폴백 지원 여부 로드
     async function loadSessionConfig() {
-        const res = await fetch('/bff/webrtc/config', { method: 'POST' });
+        const res = await fetch('/bff/webrtc/config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ role: 'VIEWER' })
+        });
         if (res.status === 401) {
+            isStopping = true;
             alert("로그인이 필요합니다.");
             window.location.href = '/login';
+            return false;
+        }
+        if (res.status === 403) {
+            isStopping = true;
+            let msg = "뷰어로 등록된 기기에서만 CCTV 화면을 시청할 수 있습니다.";
+            try {
+                const errData = await res.json();
+                if (errData && errData.message) msg = errData.message;
+            } catch (_) {
+            }
+            alert(msg);
+            window.location.href = '/';
             return false;
         }
         if (res.ok) {
@@ -59,8 +79,57 @@ document.addEventListener("DOMContentLoaded", function () {
             if (typeof data.relaySupported === 'boolean') {
                 relaySupported = data.relaySupported;
             }
+            if (data.wsTicket) {
+                pendingWsTicket = data.wsTicket;
+            }
+            return true;
         }
-        return true;
+        return false;
+    }
+
+    async function ensureE2eeSession() {
+        if (!window.HomeEyeE2EE || !window.HomeEyeE2EE.isSupported()) {
+            return null;
+        }
+        if (!e2eeSession) {
+            e2eeSession = await window.HomeEyeE2EE.createSession();
+        }
+        return e2eeSession;
+    }
+
+    async function sendE2eePublicKey(entry) {
+        if (!entry) return;
+        const session = await ensureE2eeSession();
+        if (!session) return;
+        entry.e2eeKeySent = true;
+        sendSignal({
+            type: 'e2ee_key',
+            targetPeerToken: entry.peerToken,
+            jwk: session.publicJwk
+        });
+    }
+
+    function startSessionKeepAlive() {
+        if (sessionKeepAliveTimer) return;
+        sessionKeepAliveTimer = setInterval(async () => {
+            if (isStopping) return;
+            try {
+                const res = await fetch('/bff/session/keepalive', { method: 'POST' });
+                if (res.status === 401) {
+                    cleanupViewerSession();
+                    alert("로그인 세션이 만료되었거나 원격 로그아웃되었습니다.");
+                    window.location.href = '/login';
+                }
+            } catch (_) {
+            }
+        }, 5 * 60 * 1000);
+    }
+
+    function stopSessionKeepAlive() {
+        if (sessionKeepAliveTimer) {
+            clearInterval(sessionKeepAliveTimer);
+            sessionKeepAliveTimer = null;
+        }
     }
 
     function sendSignal(payload) {
@@ -155,6 +224,16 @@ document.addEventListener("DOMContentLoaded", function () {
         updateLayoutAndStatus();
     }
 
+    function formatLiveStateLabel(entry) {
+        const base = entry.mode === 'server-relay'
+            ? 'LIVE · E2EE 중계'
+            : (entry.mode === 'turn-relay' ? 'LIVE · TURN' : 'LIVE');
+        if (entry.e2eeCtx && entry.e2eeCtx.sasCode) {
+            return `${base} · 🔒 ${entry.e2eeCtx.sasCode}`;
+        }
+        return base;
+    }
+
     function markWebRtcConnected(entry) {
         if (!entry || entry.mode === 'server-relay') return;
         clearConnectTimer(entry);
@@ -163,7 +242,7 @@ document.addEventListener("DOMContentLoaded", function () {
         entry.els.video.style.display = 'block';
         entry.els.loadingEl.style.display = 'none';
         entry.els.dotEl.className = 'live-dot connected';
-        entry.els.stateEl.textContent = entry.mode === 'turn-relay' ? 'LIVE · TURN' : 'LIVE';
+        entry.els.stateEl.textContent = formatLiveStateLabel(entry);
         updateLayoutAndStatus();
     }
 
@@ -274,6 +353,12 @@ document.addEventListener("DOMContentLoaded", function () {
         const relayImg = document.createElement('img');
         relayImg.className = 'relay-feed';
         relayImg.alt = displayName;
+        relayImg.referrerPolicy = 'no-referrer';
+
+        if (window.HomeEyeE2EE && typeof window.HomeEyeE2EE.protectMediaElement === 'function') {
+            window.HomeEyeE2EE.protectMediaElement(video);
+            window.HomeEyeE2EE.protectMediaElement(relayImg);
+        }
 
         const loadingEl = document.createElement('div');
         loadingEl.className = 'card-loading';
@@ -378,6 +463,9 @@ document.addEventListener("DOMContentLoaded", function () {
             mode: 'webrtc',
             retryStage: 0,
             connectTimer: null,
+            e2eeCtx: null,
+            e2eeKeySent: false,
+            lastRelayObjectUrl: null,
             els: { card, video, relayImg, loadingEl, loadingText, dotEl, stateEl, nameEl, btnMute, btnMic, btnReconnect, btnExpand }
         };
 
@@ -535,6 +623,11 @@ document.addEventListener("DOMContentLoaded", function () {
         }
         entry.els.video.srcObject = null;
         entry.els.relayImg.src = '';
+        if (entry.lastRelayObjectUrl) {
+            URL.revokeObjectURL(entry.lastRelayObjectUrl);
+            entry.lastRelayObjectUrl = null;
+        }
+        entry.e2eeCtx = null;
         entry.els.card.remove();
         peers.delete(peerToken);
 
@@ -621,8 +714,8 @@ document.addEventListener("DOMContentLoaded", function () {
         }, delay);
     }
 
-    // 3. 시그널링 서버(WebSocket) 연결 (계정/기기 ID는 서버 세션·HttpOnly 쿠키로 자동 인증)
-    function connectSignalingServer() {
+    // 3. 시그널링 서버(WebSocket) 연결 (1회용 wsTicket + 서버 세션 + HttpOnly 쿠키 + Origin 검증)
+    async function connectSignalingServer() {
         if (isStopping) return;
         clearSocketTimers();
         if (signalingSocket && (signalingSocket.readyState === WebSocket.OPEN || signalingSocket.readyState === WebSocket.CONNECTING)) {
@@ -633,8 +726,25 @@ document.addEventListener("DOMContentLoaded", function () {
             }
         }
 
+        if (!pendingWsTicket) {
+            const ok = await loadSessionConfig();
+            if (!ok || !pendingWsTicket || isStopping) {
+                if (!isStopping) scheduleReconnect();
+                return;
+            }
+        }
+        const ticket = pendingWsTicket;
+        pendingWsTicket = null;
+
+        // 새 연결마다 새로운 임시 ECDH 키쌍 생성 (Forward Secrecy)
+        e2eeSession = null;
+        await ensureE2eeSession();
+        startSessionKeepAlive();
+
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const ws = new WebSocket(protocol + '//' + window.location.host + '/signaling?role=VIEWER');
+        const wsUrl = protocol + '//' + window.location.host
+            + '/signaling?role=VIEWER&ticket=' + encodeURIComponent(ticket);
+        const ws = new WebSocket(wsUrl);
         signalingSocket = ws;
 
         ws.onopen = () => {
@@ -654,13 +764,20 @@ document.addEventListener("DOMContentLoaded", function () {
                 return;
             }
             if (message.type === 'pong') return;
+            if (message.type === 'session_revoked') {
+                cleanupViewerSession();
+                alert("다른 기기에서 원격 로그아웃되었거나 세션이 만료되었습니다.");
+                window.location.href = '/login';
+                return;
+            }
 
             if (message.type === 'camera_list') {
                 if (Array.isArray(message.cameras)) {
-                    message.cameras.forEach(cam => {
+                    for (const cam of message.cameras) {
                         if (cam.peerToken) {
                             const entry = ensureCameraEntry(cam.peerToken, cam.deviceName);
-                            // 카메라가 offer를 보내기 전까지 7초 내 미응답 시 폴백 유도
+                            await sendE2eePublicKey(entry);
+                            // 카메라가 offer를 보내기 전까지 8초 내 미응답 시 폴백 유도
                             if (!entry.pc && !entry.connectTimer) {
                                 entry.connectTimer = setTimeout(() => {
                                     if (!entry.connected) {
@@ -669,7 +786,7 @@ document.addEventListener("DOMContentLoaded", function () {
                                 }, 8000);
                             }
                         }
-                    });
+                    }
                 }
                 if (message.focusPeerToken && peers.has(message.focusPeerToken)) {
                     setFocusedCamera(message.focusPeerToken);
@@ -680,14 +797,32 @@ document.addEventListener("DOMContentLoaded", function () {
             const peerToken = message.fromPeerToken;
             if (!peerToken) return;
 
-            if (message.type === 'camera_ready') {
-                ensureCameraEntry(peerToken, message.deviceName);
+            if (message.type === 'e2ee_key') {
+                const entry = ensureCameraEntry(peerToken, message.deviceName);
+                try {
+                    const session = await ensureE2eeSession();
+                    if (!session) return;
+                    if (!entry.e2eeKeySent) {
+                        await sendE2eePublicKey(entry);
+                    }
+                    entry.e2eeCtx = await window.HomeEyeE2EE.derivePeerContext(session, message.jwk);
+                    if (entry.connected) {
+                        entry.els.stateEl.textContent = formatLiveStateLabel(entry);
+                    }
+                } catch (_) {
+                }
+            } else if (message.type === 'camera_ready') {
+                const entry = ensureCameraEntry(peerToken, message.deviceName);
+                await sendE2eePublicKey(entry);
                 sendSignal({
                     type: "viewer_ready",
                     targetPeerToken: peerToken
                 });
             } else if (message.type === 'offer') {
                 const entry = initPeerConnection(peerToken, message.deviceName, Boolean(message.forceRelay));
+                if (!entry.e2eeKeySent) {
+                    await sendE2eePublicKey(entry);
+                }
                 await entry.pc.setRemoteDescription(new RTCSessionDescription(message.sdp));
                 await flushPendingCandidates(entry);
 
@@ -715,21 +850,38 @@ document.addEventListener("DOMContentLoaded", function () {
                 } else if (entry) {
                     entry.pendingCandidates.push(message.candidate);
                 }
-            } else if (message.type === 'relay_frame') {
+            } else if (message.type === 'relay_frame_e2ee') {
                 const entry = peers.get(peerToken);
-                if (entry && entry.mode === 'server-relay' && typeof message.data === 'string'
-                        && /^data:image\/(?:jpeg|jpg|png|webp);base64,/i.test(message.data)) {
-                    clearConnectTimer(entry);
-                    entry.els.relayImg.src = message.data;
-                    entry.els.relayImg.style.display = 'block';
-                    entry.els.video.style.display = 'none';
-                    entry.els.loadingEl.style.display = 'none';
-                    entry.els.dotEl.className = 'live-dot connected';
-                    entry.els.stateEl.textContent = 'LIVE · 서버 중계';
-                    if (!entry.connected) {
-                        entry.connected = true;
-                        updateLayoutAndStatus();
-                    }
+                if (!entry || entry.mode !== 'server-relay' || !entry.e2eeCtx || !window.HomeEyeE2EE) {
+                    return;
+                }
+                const plainBuffer = await window.HomeEyeE2EE.decryptFrame(
+                    entry.e2eeCtx,
+                    message.iv,
+                    message.seq,
+                    message.ct
+                );
+                if (!plainBuffer) {
+                    return; // 복호화 실패·위변조·재전송 프레임 즉시 폐기
+                }
+                const blob = new Blob([plainBuffer], { type: 'image/jpeg' });
+                const objectUrl = URL.createObjectURL(blob);
+                const prevUrl = entry.lastRelayObjectUrl;
+                entry.lastRelayObjectUrl = objectUrl;
+
+                clearConnectTimer(entry);
+                entry.els.relayImg.src = objectUrl;
+                if (prevUrl) {
+                    URL.revokeObjectURL(prevUrl);
+                }
+                entry.els.relayImg.style.display = 'block';
+                entry.els.video.style.display = 'none';
+                entry.els.loadingEl.style.display = 'none';
+                entry.els.dotEl.className = 'live-dot connected';
+                entry.els.stateEl.textContent = formatLiveStateLabel(entry);
+                if (!entry.connected) {
+                    entry.connected = true;
+                    updateLayoutAndStatus();
                 }
             } else if (message.type === 'camera_disconnected') {
                 removeCamera(peerToken);
@@ -759,6 +911,7 @@ document.addEventListener("DOMContentLoaded", function () {
     function cleanupViewerSession() {
         isStopping = true;
         clearSocketTimers();
+        stopSessionKeepAlive();
         closeAllPeers();
         if (signalingSocket) {
             signalingSocket.onclose = null;

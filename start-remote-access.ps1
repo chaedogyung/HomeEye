@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     HomeEye 외부망(LTE/5G/타 Wi-Fi) HTTPS 접속 터널을 실행합니다.
 .DESCRIPTION
