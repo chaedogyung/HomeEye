@@ -29,6 +29,14 @@ document.addEventListener("DOMContentLoaded", function () {
         RELAY_FALLBACK: { text: '서버 중계 전환',   color: '#fbbf24' }
     };
 
+    const CONNECTION_MODE_LABEL = {
+        SIGNALING:         '실시간 연결',
+        SERVER_RELAY:      '서버 중계',
+        SERVER_RELAY_E2EE: '암호화 서버 중계',
+        WEBRTC:            '직접 연결(P2P)',
+        TURN_RELAY:        '외부망 중계(TURN)'
+    };
+
     let isAuthenticated = false;
     let myDevice = null;
     let isRegistering = false;
@@ -283,7 +291,10 @@ document.addEventListener("DOMContentLoaded", function () {
 
                     const sub = document.createElement('div');
                     sub.style = 'font-size: 0.76rem; color: #94a3b8; margin-top: 3px;';
-                    const modePart = log.connectionMode ? `[${log.connectionMode}]` : '';
+                    const modeText = log.connectionMode
+                        ? (CONNECTION_MODE_LABEL[log.connectionMode] || log.connectionMode)
+                        : '';
+                    const modePart = modeText ? `[${modeText}]` : '';
                     const ipPart = log.clientIp ? ` IP: ${log.clientIp}` : '';
                     sub.textContent = `${modePart}${ipPart}`.trim();
 
