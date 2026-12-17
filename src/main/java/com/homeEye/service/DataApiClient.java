@@ -24,6 +24,7 @@ import java.util.concurrent.Executors;
 public class DataApiClient {
 
     private final String baseUrl;
+    private final String internalApiSecret;
     private final HttpClient httpClient;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final ExecutorService asyncLogExecutor = Executors.newSingleThreadExecutor(r -> {
@@ -41,19 +42,26 @@ public class DataApiClient {
     public record RegisteredDeviceInfo(String deviceId, String deviceName, String deviceRole) {
     }
 
-    public DataApiClient(@Value("${homeeye.data-api.url}") String baseUrl) {
+    public DataApiClient(
+            @Value("${homeeye.data-api.url}") String baseUrl,
+            @Value("${homeeye.internal-api.secret:}") String internalApiSecret) {
         this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+        this.internalApiSecret = internalApiSecret;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
                 .build();
     }
 
     public ApiResult postPublic(String path, Object payload) {
-        return sendPost(path, null, payload);
+        return sendPost(path, null, null, payload);
     }
 
     public ApiResult postAuthorized(String path, String jwtToken, Object payload) {
-        return sendPost(path, jwtToken, payload);
+        return sendPost(path, jwtToken, null, payload);
+    }
+
+    public ApiResult postInternal(String path, Object payload) {
+        return sendPost(path, null, internalApiSecret, payload);
     }
 
     public void recordAccessLogAsync(String jwtToken,
@@ -104,7 +112,7 @@ public class DataApiClient {
                 .orElse("카메라");
     }
 
-    private ApiResult sendPost(String path, String jwtToken, Object payload) {
+    private ApiResult sendPost(String path, String jwtToken, String internalSecret, Object payload) {
         try {
             String json = payload == null ? "{}" : objectMapper.writeValueAsString(payload);
             HttpRequest.Builder builder = HttpRequest.newBuilder()
@@ -115,6 +123,9 @@ public class DataApiClient {
 
             if (jwtToken != null && !jwtToken.isBlank()) {
                 builder.header("Authorization", "Bearer " + jwtToken);
+            }
+            if (internalSecret != null && !internalSecret.isBlank()) {
+                builder.header("X-HomeEye-Internal-Secret", internalSecret);
             }
 
             HttpResponse<String> response = httpClient.send(
