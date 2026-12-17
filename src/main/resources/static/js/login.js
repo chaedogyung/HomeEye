@@ -23,6 +23,28 @@ $(document).ready(function () {
         }, 3000);
     }
 
+    // 1-1. Google OAuth 리다이렉트 에러 메시지 처리
+    const urlParams = new URLSearchParams(window.location.search);
+    const oauthError = urlParams.get('oauthError');
+    if (oauthError) {
+        const oauthErrorMessages = {
+            not_configured: 'Google 로그인 설정(Client ID/Secret)이 아직 등록되지 않았습니다.',
+            cancelled: 'Google 로그인이 취소되었습니다.',
+            invalid_state: '보안 검증(state)에 실패했습니다. 다시 시도해주세요.',
+            account_conflict: '이미 다른 소셜 계정에 연동되었거나 자동 연동이 제한된 이메일입니다.',
+            failed: 'Google 로그인 처리 중 오류가 발생했습니다. 잠시 후 다시 시도해주세요.'
+        };
+        showMessage(oauthErrorMessages[oauthError] || oauthErrorMessages.failed, true);
+        if (window.history && window.history.replaceState) {
+            window.history.replaceState({}, document.title, window.location.pathname);
+        }
+    }
+
+    $('#googleLoginBtn').on('click', function () {
+        localStorage.removeItem("jwtToken");
+        localStorage.removeItem("deviceId");
+    });
+
     // 2. 화면 전환 토글 로직 (jQuery 애니메이션 적용)
     $('#showSignup').on('click', function () {
         $('#loginFormWrapper').hide();
