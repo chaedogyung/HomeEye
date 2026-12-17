@@ -35,3 +35,7 @@ build/
 ### Remote Tunnel Tools ###
 .tools/
 
+### Local Secrets ###
+application-local.properties
+
+
