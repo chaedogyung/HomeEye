@@ -44,7 +44,10 @@ public class XssRequestWrapper extends HttpServletRequestWrapper {
             "targetPeerToken",
             "fromPeerToken",
             "deviceId",
-            "legacyDeviceId"
+            "legacyDeviceId",
+            "code",
+            "state",
+            "providerId"
     );
 
     private final byte[] sanitizedBody;
