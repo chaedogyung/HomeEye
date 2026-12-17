@@ -164,3 +164,52 @@ body {
 .toggle-link:hover {
     text-decoration: underline;
 }
+
+.oauth-divider {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    color: #718096;
+    font-size: 0.85rem;
+    margin: 4px 0;
+}
+
+.oauth-divider::before,
+.oauth-divider::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background-color: #2d3748;
+}
+
+.google-login-btn {
+    width: 100%;
+    padding: 14px 16px;
+    background-color: #ffffff;
+    color: #1f2937;
+    border: 1px solid #d1d5db;
+    border-radius: 12px;
+    font-size: 1rem;
+    font-weight: 600;
+    text-decoration: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    cursor: pointer;
+    transition: background-color 0.2s, transform 0.1s;
+}
+
+.google-login-btn:hover {
+    background-color: #f3f4f6;
+}
+
+.google-login-btn:active {
+    transform: scale(0.98);
+}
+
+.google-icon {
+    width: 20px;
+    height: 20px;
+    flex-shrink: 0;
+}
