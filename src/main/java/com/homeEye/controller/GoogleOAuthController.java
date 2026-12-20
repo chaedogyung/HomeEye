@@ -118,8 +118,9 @@ public class GoogleOAuthController {
                 return "redirect:/login?oauthError=failed";
             }
 
-            GoogleOAuthService.GoogleUserProfile profile =
-                    googleOAuthService.authenticate(code, redirectUri, codeVerifier, expectedNonce);
+            GoogleOAuthService.GoogleAuthResult authResult =
+                    googleOAuthService.authenticateWithTokens(code, redirectUri, codeVerifier, expectedNonce);
+            GoogleOAuthService.GoogleUserProfile profile = authResult.profile();
 
             String myDeviceId = deviceCookieManager.resolveOrCreateDeviceId(request, response, null);
             String clientIp = resolveClientIp(request);
@@ -160,6 +161,15 @@ public class GoogleOAuthController {
                 authSession.setAttribute(SessionKeys.REFRESH_TOKEN, refreshToken);
             }
             authSession.setAttribute(SessionKeys.USER_EMAIL, email.trim().toLowerCase(Locale.ROOT));
+            authSession.setAttribute(SessionKeys.LOGIN_PROVIDER, "GOOGLE");
+            authSession.setAttribute(SessionKeys.GOOGLE_DRIVE_ENABLED, authResult.driveScopeGranted());
+            if (authResult.accessToken() != null && !authResult.accessToken().isBlank()) {
+                authSession.setAttribute(SessionKeys.GOOGLE_ACCESS_TOKEN, authResult.accessToken());
+                authSession.setAttribute(SessionKeys.GOOGLE_TOKEN_EXPIRES_AT, authResult.expiresAtEpochSeconds());
+            }
+            if (authResult.refreshToken() != null && !authResult.refreshToken().isBlank()) {
+                authSession.setAttribute(SessionKeys.GOOGLE_REFRESH_TOKEN, authResult.refreshToken());
+            }
 
             return "redirect:/";
         } catch (Exception e) {

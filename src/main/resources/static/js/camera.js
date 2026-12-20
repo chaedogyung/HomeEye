@@ -17,7 +17,9 @@ document.addEventListener("DOMContentLoaded", function () {
     const errorTitle = document.getElementById("errorTitle");
     const errorDetail = document.getElementById("errorDetail");
     const statusBadge = document.getElementById("statusBadge");
+    const driveBadge = document.getElementById("driveBadge");
     const btnSwitchCamera = document.getElementById("btnSwitchCamera");
+    const btnToggleDriveRec = document.getElementById("btnToggleDriveRec");
     const btnStopCamera = document.getElementById("btnStopCamera");
     const btnRetryCamera = document.getElementById("btnRetryCamera");
     const btnScreenShare = document.getElementById("btnScreenShare");
@@ -33,6 +35,20 @@ document.addEventListener("DOMContentLoaded", function () {
     let testStreamTimer = null;
     let useFrontCamera = true;
     let isStopping = false;
+
+    // Google Drive 자동 녹화 및 업로드 상태 (Google 로그인 + 카메라 등록 기기 전용)
+    let isGoogleLogin = false;
+    let driveRecordingEnabled = false;
+    let driveAutoRecordActive = true;
+    let driveAuthNeeded = false;
+    let driveSegmentMs = 60 * 1000;
+    let mediaRecorder = null;
+    let driveSegmentTimer = null;
+    let driveUploadQueue = [];
+    let isUploadingDrive = false;
+    let driveSavedCount = 0;
+    let driveLastError = null;
+    let driveRestartOnStop = false;
 
     // WebRTC & WebSocket 관련 변수 (암호화된 peerToken별 1:1 관리)
     let signalingSocket = null;
@@ -160,6 +176,16 @@ document.addEventListener("DOMContentLoaded", function () {
             if (data.wsTicket) {
                 pendingWsTicket = data.wsTicket;
             }
+            isGoogleLogin = Boolean(data.googleLogin);
+            driveRecordingEnabled = Boolean(data.driveRecordingEnabled);
+            driveAutoRecordActive = data.driveOptIn !== false;
+            if (typeof data.driveSegmentSeconds === 'number' && data.driveSegmentSeconds >= 15) {
+                driveSegmentMs = data.driveSegmentSeconds * 1000;
+            }
+            if (isGoogleLogin && driveAutoRecordActive && !driveRecordingEnabled) {
+                driveAuthNeeded = true;
+            }
+            updateDriveUi();
             return true;
         }
         return false;
@@ -624,9 +650,336 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
+    // =========================================================================
+    // Google Drive 자동 분할 녹화 및 업로드 (Google 로그인 사용자 전용)
+    // =========================================================================
+    function pickSupportedRecorderMimeType() {
+        if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+            return '';
+        }
+        const candidates = [
+            'video/webm;codecs=vp9,opus',
+            'video/webm;codecs=vp8,opus',
+            'video/webm',
+            'video/mp4'
+        ];
+        for (const mime of candidates) {
+            if (MediaRecorder.isTypeSupported(mime)) {
+                return mime;
+            }
+        }
+        return '';
+    }
+
+    function updateDriveUi() {
+        if (btnToggleDriveRec) {
+            if (driveRecordingEnabled && !driveAuthNeeded) {
+                btnToggleDriveRec.style.display = 'flex';
+                btnToggleDriveRec.classList.toggle('active', driveAutoRecordActive);
+                btnToggleDriveRec.classList.toggle('paused', !driveAutoRecordActive);
+                btnToggleDriveRec.title = driveAutoRecordActive
+                    ? 'Google Drive 자동 녹화 중 (클릭 시 일시정지)'
+                    : 'Google Drive 자동 녹화 일시정지됨 (클릭 시 재개)';
+            } else {
+                btnToggleDriveRec.style.display = 'none';
+            }
+        }
+
+        if (!driveBadge) return;
+        if (!isGoogleLogin && !driveRecordingEnabled) {
+            driveBadge.style.display = 'none';
+            return;
+        }
+
+        driveBadge.style.display = 'flex';
+        driveBadge.className = 'drive-badge';
+        driveBadge.textContent = '';
+
+        const icon = document.createElement('i');
+        if (driveAuthNeeded) {
+            driveBadge.classList.add('warn');
+            icon.className = 'fa-solid fa-triangle-exclamation';
+            driveBadge.appendChild(icon);
+            driveBadge.appendChild(document.createTextNode(' Drive 권한 연결'));
+            driveBadge.title = '클릭하여 Google 계정으로 다시 로그인하고 Drive 자동 저장 권한을 허용합니다.';
+            return;
+        }
+
+        if (typeof MediaRecorder === 'undefined') {
+            driveBadge.classList.add('paused');
+            icon.className = 'fa-brands fa-google-drive';
+            driveBadge.appendChild(icon);
+            driveBadge.appendChild(document.createTextNode(' 브라우저 녹화 미지원'));
+            return;
+        }
+
+        if (!driveAutoRecordActive) {
+            driveBadge.classList.add('paused');
+            icon.className = 'fa-solid fa-pause';
+            driveBadge.appendChild(icon);
+            const suffix = driveSavedCount > 0 ? ` (${driveSavedCount}개 저장)` : '';
+            driveBadge.appendChild(document.createTextNode(' Drive 일시정지' + suffix));
+            return;
+        }
+
+        if (isUploadingDrive) {
+            driveBadge.classList.add('uploading');
+            icon.className = 'fa-solid fa-cloud-arrow-up fa-fade';
+            driveBadge.appendChild(icon);
+            const pendingText = driveUploadQueue.length > 0 ? ` (+${driveUploadQueue.length})` : '';
+            driveBadge.appendChild(document.createTextNode(' Drive 저장 중...' + pendingText));
+            return;
+        }
+
+        if (driveLastError) {
+            driveBadge.classList.add('warn');
+            icon.className = 'fa-solid fa-cloud-exclamation';
+            driveBadge.appendChild(icon);
+            driveBadge.appendChild(document.createTextNode(' ' + driveLastError));
+            return;
+        }
+
+        icon.className = 'fa-brands fa-google-drive';
+        driveBadge.appendChild(icon);
+        const savedText = driveSavedCount > 0
+            ? ` Drive 녹화 중 · ${driveSavedCount}개 저장`
+            : ' Drive 자동 녹화 중';
+        driveBadge.appendChild(document.createTextNode(savedText));
+    }
+
+    function clearDriveSegmentTimer() {
+        if (driveSegmentTimer) {
+            clearTimeout(driveSegmentTimer);
+            driveSegmentTimer = null;
+        }
+    }
+
+    function enqueueDriveUpload(blob, mimeType) {
+        if (!blob || blob.size < 1024) {
+            return;
+        }
+        // 장시간 오프라인 시 메모리 과다 점유 방지를 위해 대기열 최대 3개 유지
+        if (driveUploadQueue.length >= 3) {
+            driveUploadQueue.shift();
+        }
+        driveUploadQueue.push({ blob, mimeType, retries: 0 });
+        processDriveUploadQueue();
+    }
+
+    async function processDriveUploadQueue() {
+        if (isUploadingDrive || driveUploadQueue.length === 0 || driveAuthNeeded) {
+            updateDriveUi();
+            return;
+        }
+
+        isUploadingDrive = true;
+        updateDriveUi();
+
+        const item = driveUploadQueue.shift();
+        try {
+            const baseMime = (item.mimeType || 'video/webm').split(';')[0].trim().toLowerCase();
+            const ext = baseMime === 'video/mp4' ? 'mp4' : 'webm';
+            const formData = new FormData();
+            formData.append('file', item.blob, 'recording.' + ext);
+
+            const res = await fetch('/bff/drive/upload', {
+                method: 'POST',
+                body: formData
+            });
+
+            if (res.ok) {
+                driveSavedCount += 1;
+                driveLastError = null;
+            } else {
+                let code = '';
+                try {
+                    const errJson = await res.json();
+                    code = errJson && errJson.code ? errJson.code : '';
+                } catch (_) {
+                }
+
+                if (res.status === 401) {
+                    driveLastError = '세션 만료';
+                    stopDriveRecording(false);
+                } else if (code === 'DRIVE_AUTH_REQUIRED') {
+                    driveAuthNeeded = true;
+                    driveLastError = null;
+                    driveUploadQueue = [];
+                    stopDriveRecording(false);
+                } else if (item.retries < 1) {
+                    item.retries += 1;
+                    driveUploadQueue.unshift(item);
+                    driveLastError = 'Drive 재시도 중...';
+                    await new Promise(resolve => setTimeout(resolve, 3000));
+                } else {
+                    driveLastError = 'Drive 저장 일시 오류';
+                }
+            }
+        } catch (_) {
+            if (item.retries < 1) {
+                item.retries += 1;
+                driveUploadQueue.unshift(item);
+                driveLastError = '네트워크 재시도 중...';
+                await new Promise(resolve => setTimeout(resolve, 3000));
+            } else {
+                driveLastError = 'Drive 연결 오류';
+            }
+        } finally {
+            isUploadingDrive = false;
+            updateDriveUi();
+            if (driveUploadQueue.length > 0 && !driveAuthNeeded) {
+                processDriveUploadQueue();
+            }
+        }
+    }
+
+    function startNextDriveSegment() {
+        clearDriveSegmentTimer();
+        if (isStopping || !currentStream || !driveRecordingEnabled || !driveAutoRecordActive || driveAuthNeeded) {
+            updateDriveUi();
+            return;
+        }
+        if (typeof MediaRecorder === 'undefined') {
+            updateDriveUi();
+            return;
+        }
+
+        const mimeType = pickSupportedRecorderMimeType();
+        const options = { videoBitsPerSecond: 1000000 };
+        if (mimeType) {
+            options.mimeType = mimeType;
+        }
+
+        let recorder;
+        try {
+            recorder = new MediaRecorder(currentStream, options);
+        } catch (err) {
+            try {
+                recorder = new MediaRecorder(currentStream);
+            } catch (fallbackErr) {
+                console.warn("MediaRecorder 초기화 실패:", fallbackErr);
+                driveLastError = '녹화 시작 불가';
+                updateDriveUi();
+                return;
+            }
+        }
+
+        const chunks = [];
+        const activeMimeType = recorder.mimeType || mimeType || 'video/webm';
+        mediaRecorder = recorder;
+        driveRestartOnStop = true;
+
+        recorder.ondataavailable = (event) => {
+            if (event.data && event.data.size > 0) {
+                chunks.push(event.data);
+            }
+        };
+
+        recorder.onstop = () => {
+            clearDriveSegmentTimer();
+            const shouldContinue = driveRestartOnStop;
+            if (mediaRecorder === recorder) {
+                mediaRecorder = null;
+            }
+            if (chunks.length > 0) {
+                const blob = new Blob(chunks, { type: activeMimeType });
+                enqueueDriveUpload(blob, activeMimeType);
+            }
+            if (shouldContinue && !isStopping && currentStream && driveRecordingEnabled && driveAutoRecordActive && !driveAuthNeeded) {
+                startNextDriveSegment();
+            } else {
+                updateDriveUi();
+            }
+        };
+
+        recorder.onerror = (event) => {
+            console.warn("MediaRecorder 오류:", event);
+            driveLastError = '녹화 오류';
+            updateDriveUi();
+        };
+
+        try {
+            recorder.start();
+            driveLastError = null;
+            updateDriveUi();
+            // 매 세그먼트마다 독립 재생 가능한 완전한 영상 파일(헤더 포함)로 분할 저장
+            driveSegmentTimer = setTimeout(() => {
+                if (mediaRecorder === recorder && recorder.state === 'recording') {
+                    try {
+                        recorder.stop();
+                    } catch (_) {
+                    }
+                }
+            }, driveSegmentMs);
+        } catch (err) {
+            console.warn("MediaRecorder start 실패:", err);
+            mediaRecorder = null;
+        }
+    }
+
+    function startDriveRecording() {
+        if (!driveRecordingEnabled || !driveAutoRecordActive || driveAuthNeeded || !currentStream || isStopping) {
+            updateDriveUi();
+            return;
+        }
+        if (mediaRecorder && mediaRecorder.state === 'recording') {
+            return;
+        }
+        startNextDriveSegment();
+    }
+
+    function stopDriveRecording(flushCurrentSegment) {
+        clearDriveSegmentTimer();
+        driveRestartOnStop = false;
+        const recorder = mediaRecorder;
+        mediaRecorder = null;
+        if (!recorder) {
+            updateDriveUi();
+            return;
+        }
+        if (!flushCurrentSegment) {
+            recorder.onstop = null;
+        }
+        if (recorder.state !== 'inactive') {
+            try {
+                recorder.stop();
+            } catch (_) {
+            }
+        }
+        if (!flushCurrentSegment) {
+            updateDriveUi();
+        }
+    }
+
+    if (driveBadge) {
+        driveBadge.addEventListener("click", () => {
+            if (driveAuthNeeded) {
+                window.location.href = '/oauth2/authorization/google';
+            }
+        });
+    }
+
+    if (btnToggleDriveRec) {
+        btnToggleDriveRec.addEventListener("click", () => {
+            if (!driveRecordingEnabled || driveAuthNeeded) return;
+            driveAutoRecordActive = !driveAutoRecordActive;
+            if (driveAutoRecordActive) {
+                startDriveRecording();
+            } else {
+                stopDriveRecording(true);
+            }
+            updateDriveUi();
+        });
+    }
+
     // 확보한 스트림(실제 카메라 / 화면 공유 / 테스트 영상)을 화면 및 WebRTC에 적용
     function applyStream(newStream, badgeLabel) {
         const prevStream = currentStream;
+        // 스트림 교체 전 현재 녹화 중인 세그먼트를 저장 마감
+        if (mediaRecorder && mediaRecorder.state === 'recording') {
+            stopDriveRecording(true);
+        }
+
         currentStream = newStream;
         currentBadgeLabel = badgeLabel;
         videoElement.srcObject = currentStream;
@@ -648,6 +1001,9 @@ document.addEventListener("DOMContentLoaded", function () {
         if (!signalingSocket || signalingSocket.readyState !== WebSocket.OPEN) {
             connectSignalingServer();
         }
+
+        // Google 로그인 + Drive 연동 시 카메라 송출과 동시에 자동 녹화 시작
+        startDriveRecording();
     }
 
     function showCameraError(title, detail) {
@@ -883,6 +1239,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
     function cleanupCameraSession() {
         isStopping = true;
+        stopDriveRecording(false);
         clearSocketTimers();
         stopSessionKeepAlive();
         stopRelayLoop();

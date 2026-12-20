@@ -7,6 +7,7 @@ import com.homeEye.security.SessionKeys;
 import com.homeEye.security.WsTicketManager;
 import com.homeEye.security.XssDecode;
 import com.homeEye.service.DataApiClient;
+import com.homeEye.service.GoogleDriveService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
@@ -49,7 +50,11 @@ public class BffController {
     private final CryptoUtil cryptoUtil;
     private final SignalingHandler signalingHandler;
     private final WsTicketManager wsTicketManager;
+    private final GoogleDriveService googleDriveService;
     private final ObjectMapper objectMapper = new ObjectMapper();
+
+    @Value("${homeeye.drive.segment-seconds:60}")
+    private int driveSegmentSeconds;
 
     @Value("${homeeye.webrtc.stun-urls:stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302}")
     private String stunUrls;
@@ -123,6 +128,12 @@ public class BffController {
                 session.setAttribute(SessionKeys.REFRESH_TOKEN, refreshToken);
             }
             session.setAttribute(SessionKeys.USER_EMAIL, email.trim().toLowerCase(Locale.ROOT));
+            session.setAttribute(SessionKeys.LOGIN_PROVIDER, "LOCAL");
+            session.setAttribute(SessionKeys.GOOGLE_DRIVE_ENABLED, false);
+            session.removeAttribute(SessionKeys.GOOGLE_DRIVE_OPT_IN);
+            session.removeAttribute(SessionKeys.GOOGLE_ACCESS_TOKEN);
+            session.removeAttribute(SessionKeys.GOOGLE_REFRESH_TOKEN);
+            session.removeAttribute(SessionKeys.GOOGLE_TOKEN_EXPIRES_AT);
 
             // 브라우저에는 JWT·리프레시 토큰·이메일을 내려주지 않음
             return ResponseEntity.ok(Map.of("message", "로그인 성공"));
@@ -322,6 +333,12 @@ public class BffController {
             session.invalidate();
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Unauthorized");
         }
+        if (res.isOk() && "CAMERA".equalsIgnoreCase(String.valueOf(body.get("deviceRole")))) {
+            Object optInObj = body.get("driveUploadEnabled");
+            if (optInObj instanceof Boolean optIn) {
+                session.setAttribute(SessionKeys.GOOGLE_DRIVE_OPT_IN, optIn);
+            }
+        }
         return ResponseEntity.status(res.statusCode()).body(res.body());
     }
 
@@ -469,6 +486,17 @@ public class BffController {
         payload.put("deviceName", (safeName == null || safeName.isBlank())
                 ? ("CAMERA".equals(requestedRole) ? "카메라" : "뷰어")
                 : safeName);
+
+        if ("CAMERA".equals(requestedRole)) {
+            boolean googleLogin = "GOOGLE".equals(session.getAttribute(SessionKeys.LOGIN_PROVIDER));
+            boolean driveReady = googleDriveService.isDriveReady(session);
+            Object optInAttr = session.getAttribute(SessionKeys.GOOGLE_DRIVE_OPT_IN);
+            boolean driveOptIn = !(optInAttr instanceof Boolean b) || b;
+            payload.put("googleLogin", googleLogin);
+            payload.put("driveRecordingEnabled", driveReady);
+            payload.put("driveOptIn", driveOptIn);
+            payload.put("driveSegmentSeconds", Math.max(15, Math.min(300, driveSegmentSeconds)));
+        }
 
         return ResponseEntity.ok(payload);
     }

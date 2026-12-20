@@ -20,8 +20,13 @@
     <!-- 상단 네비게이션 -->
     <div class="top-nav">
         <a th:href="@{/}" class="back-btn" title="메인으로 돌아가기"><i class="fa-solid fa-arrow-left"></i></a>
-        <div class="status-badge" id="statusBadge" style="display: none;">
-            <i class="fa-solid fa-circle"></i> 송출 중
+        <div class="badge-group">
+            <div class="status-badge" id="statusBadge" style="display: none;">
+                <i class="fa-solid fa-circle"></i> 송출 중
+            </div>
+            <button type="button" class="drive-badge" id="driveBadge" style="display: none;" title="Google Drive 자동 녹화 상태">
+                <i class="fa-brands fa-google-drive"></i> Drive 준비 중
+            </button>
         </div>
     </div>
 
@@ -51,6 +56,9 @@
     <div class="controls">
         <button class="control-btn" id="btnSwitchCamera" title="카메라 전환">
             <i class="fa-solid fa-camera-rotate"></i>
+        </button>
+        <button class="control-btn drive-toggle-btn" id="btnToggleDriveRec" title="Google Drive 자동 녹화 일시정지/재개" style="display: none; margin-left: 20px;">
+            <i class="fa-brands fa-google-drive"></i>
         </button>
         <button class="control-btn" id="btnStopCamera" title="방송 종료" style="color: #ff4757; margin-left: 20px;">
             <i class="fa-solid fa-stop"></i>

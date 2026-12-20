@@ -1,5 +1,18 @@
 document.addEventListener("DOMContentLoaded", function () {
     const legacyDeviceId = localStorage.getItem("deviceId");
+    let isGoogleLogin = false;
+    let isDriveReady = false;
+
+    // 구글 로그인 및 Google Drive 연동 상태 확인 (버튼 조기 클릭 시 누락 방지를 위해 Promise 보관)
+    const driveStatusPromise = fetch('/bff/drive/status', { method: 'POST' })
+        .then(res => res.ok ? res.json() : null)
+        .then(status => {
+            if (status) {
+                isGoogleLogin = Boolean(status.googleLogin);
+                isDriveReady = Boolean(status.driveReady);
+            }
+        })
+        .catch(() => {});
 
     // 뷰어 목록 불러오기 (서버 세션 인증 기반)
     fetch('/bff/devices/list', {
@@ -54,7 +67,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
     // 기기 추가 처리 (deviceId는 서버 HttpOnly 쿠키에서 자동 주입)
     const btnAddDevice = document.getElementById("btnAddDevice");
-    btnAddDevice.addEventListener("click", function(e) {
+    btnAddDevice.addEventListener("click", async function(e) {
         e.preventDefault();
         const deviceNameInput = document.getElementById("deviceName");
         let deviceName = deviceNameInput.value.trim();
@@ -63,12 +76,25 @@ document.addEventListener("DOMContentLoaded", function () {
             deviceName = "새 카메라 기기";
         }
 
+        await driveStatusPromise;
+
+        // Google 로그인 사용자는 카메라 등록 시 Google Drive 자동 업로드 여부를 선택 알럿 창으로 확인
+        let driveUploadEnabled = false;
+        if (isGoogleLogin) {
+            driveUploadEnabled = confirm(
+                `'${deviceName}' 카메라의 CCTV 영상을 Google Drive(HomeEye/${deviceName} 폴더)에 자동으로 녹화·업로드하시겠습니까?\n\n` +
+                `[확인] Google Drive 자동 업로드 사용\n` +
+                `[취소] 실시간 송출만 사용 (업로드 안 함)`
+            );
+        }
+
         fetch('/bff/devices/register', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 deviceName: deviceName,
-                deviceRole: "CAMERA"
+                deviceRole: "CAMERA",
+                driveUploadEnabled: driveUploadEnabled
             })
         }).then(async res => {
             if (res.status === 401) {
@@ -77,6 +103,17 @@ document.addEventListener("DOMContentLoaded", function () {
                 return;
             }
             if (res.ok) {
+                if (isGoogleLogin && driveUploadEnabled && !isDriveReady) {
+                    const connectNow = confirm(
+                        "카메라 등록이 완료되었습니다.\n" +
+                        "Google Drive 자동 업로드를 위해 드라이브 저장 권한 허용이 필요합니다.\n" +
+                        "지금 Google 계정 권한을 연결하시겠습니까?"
+                    );
+                    if (connectNow) {
+                        window.location.href = '/oauth2/authorization/google';
+                        return;
+                    }
+                }
                 window.location.href = '/camera';
             } else {
                 const errorText = await res.text();

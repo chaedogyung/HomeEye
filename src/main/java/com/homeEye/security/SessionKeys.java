@@ -17,4 +17,16 @@ public final class SessionKeys {
     public static final String USER_EMAIL = "HE_USER_EMAIL";
     /** 뷰어 진입 시 확대 포커스할 카메라의 원본 기기 ID (URL 쿼리스트링 노출 방지) */
     public static final String FOCUS_CAMERA_ID = "HE_FOCUS_CAMERA_ID";
+    /** 로그인 제공자 구분 ("GOOGLE" 또는 "LOCAL") */
+    public static final String LOGIN_PROVIDER = "HE_LOGIN_PROVIDER";
+    /** Google Drive 자동 녹화 업로드용 Google OAuth 액세스 토큰 (서버 세션 전용) */
+    public static final String GOOGLE_ACCESS_TOKEN = "HE_GOOGLE_ACCESS_TOKEN";
+    /** 장시간 CCTV 녹화 시 Google 액세스 토큰 자동 갱신용 리프레시 토큰 (서버 세션 전용) */
+    public static final String GOOGLE_REFRESH_TOKEN = "HE_GOOGLE_REFRESH_TOKEN";
+    /** Google 액세스 토큰 만료 시각 (Unix epoch seconds) */
+    public static final String GOOGLE_TOKEN_EXPIRES_AT = "HE_GOOGLE_TOKEN_EXPIRES_AT";
+    /** Google Drive(drive.file) 권한 승인 여부 */
+    public static final String GOOGLE_DRIVE_ENABLED = "HE_GOOGLE_DRIVE_ENABLED";
+    /** 카메라 등록 시 사용자가 선택한 Google Drive 자동 업로드 활성화 여부 */
+    public static final String GOOGLE_DRIVE_OPT_IN = "HE_GOOGLE_DRIVE_OPT_IN";
 }

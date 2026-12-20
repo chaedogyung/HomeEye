@@ -85,14 +85,24 @@ class GoogleOAuthControllerSecurityTest {
         session.setAttribute(GoogleOAuthController.SESSION_OAUTH_EXPIRES_AT, System.currentTimeMillis() + 60_000);
         request.setSession(session);
 
-        when(googleOAuthService.authenticate("code-1", "http://localhost:8080/oauth2/callback/google", "verifier-1", "nonce-1"))
-                .thenReturn(new GoogleOAuthService.GoogleUserProfile("sub-1", "user@gmail.com", "User"));
+        when(googleOAuthService.authenticateWithTokens("code-1", "http://localhost:8080/oauth2/callback/google", "verifier-1", "nonce-1"))
+                .thenReturn(new GoogleOAuthService.GoogleAuthResult(
+                        new GoogleOAuthService.GoogleUserProfile("sub-1", "user@gmail.com", "User"),
+                        "google-access-token",
+                        "google-refresh-token",
+                        9999999999L,
+                        true
+                ));
         when(deviceCookieManager.resolveOrCreateDeviceId(any(), any(), isNull())).thenReturn("dev-1");
         when(dataApiClient.postInternal(eq("/users/oauth/google"), any()))
                 .thenReturn(new DataApiClient.ApiResult(200, "{\"token\":\"jwt-1\",\"refreshToken\":\"rt-1\",\"email\":\"user@gmail.com\"}"));
 
         String firstResult = controller.handleGoogleCallback("code-1", "one-time-state", null, request, new MockHttpServletResponse());
         assertEquals("redirect:/", firstResult);
+        assertEquals("GOOGLE", session.getAttribute(SessionKeys.LOGIN_PROVIDER));
+        assertEquals(Boolean.TRUE, session.getAttribute(SessionKeys.GOOGLE_DRIVE_ENABLED));
+        assertEquals("google-access-token", session.getAttribute(SessionKeys.GOOGLE_ACCESS_TOKEN));
+        assertEquals("google-refresh-token", session.getAttribute(SessionKeys.GOOGLE_REFRESH_TOKEN));
 
         // 동일 state로 재전송(Replay 공격)
         String replayResult = controller.handleGoogleCallback("code-1", "one-time-state", null, request, new MockHttpServletResponse());
@@ -146,8 +156,14 @@ class GoogleOAuthControllerSecurityTest {
         session.setAttribute(GoogleOAuthController.SESSION_OAUTH_EXPIRES_AT, System.currentTimeMillis() + 60_000);
         request.setSession(session);
 
-        when(googleOAuthService.authenticate(anyString(), anyString(), anyString(), anyString()))
-                .thenReturn(new GoogleOAuthService.GoogleUserProfile("sub-attacker", "admin@gmail.com", "Attacker"));
+        when(googleOAuthService.authenticateWithTokens(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(new GoogleOAuthService.GoogleAuthResult(
+                        new GoogleOAuthService.GoogleUserProfile("sub-attacker", "admin@gmail.com", "Attacker"),
+                        "google-access-token",
+                        "",
+                        9999999999L,
+                        true
+                ));
         when(deviceCookieManager.resolveOrCreateDeviceId(any(), any(), isNull())).thenReturn("dev-1");
         when(dataApiClient.postInternal(eq("/users/oauth/google"), any()))
                 .thenReturn(new DataApiClient.ApiResult(409, "{\"message\":\"관리자 계정은 자동 소셜 연동을 지원하지 않습니다.\"}"));

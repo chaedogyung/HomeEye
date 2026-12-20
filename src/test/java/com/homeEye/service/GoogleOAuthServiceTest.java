@@ -38,6 +38,17 @@ class GoogleOAuthServiceTest {
         assertTrue(url.contains("nonce=" + nonce));
         assertTrue(url.contains("code_challenge=" + challenge));
         assertTrue(url.contains("redirect_uri=http%3A%2F%2Flocalhost%3A8080%2Foauth2%2Fcallback%2Fgoogle"));
+        assertTrue(url.contains("drive.file"));
+        assertTrue(url.contains("access_type=offline"));
+    }
+
+    @Test
+    void hasDriveFileScopeDetectsLeastPrivilegeDriveScope() {
+        GoogleOAuthService service = new GoogleOAuthService(CLIENT_ID, "test-secret", "");
+        assertTrue(service.hasDriveFileScope("openid email profile https://www.googleapis.com/auth/drive.file"));
+        assertFalse(service.hasDriveFileScope("openid email profile"));
+        assertFalse(service.hasDriveFileScope(""));
+        assertFalse(service.hasDriveFileScope(null));
     }
 
     @Test

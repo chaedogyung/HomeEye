@@ -40,6 +40,8 @@ public class GoogleOAuthService {
     private static final String GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
     private static final String GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
     private static final String GOOGLE_USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo";
+    public static final String DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+    private static final String OAUTH_SCOPES = "openid email profile " + DRIVE_FILE_SCOPE;
 
     private final String clientId;
     private final String clientSecret;
@@ -51,7 +53,23 @@ public class GoogleOAuthService {
     public record GoogleUserProfile(String sub, String email, String name) {
     }
 
-    private record TokenExchangeResult(String accessToken, String idToken) {
+    public record GoogleAuthResult(
+            GoogleUserProfile profile,
+            String accessToken,
+            String refreshToken,
+            long expiresAtEpochSeconds,
+            boolean driveScopeGranted) {
+    }
+
+    public record RefreshedToken(String accessToken, long expiresAtEpochSeconds) {
+    }
+
+    private record TokenExchangeResult(
+            String accessToken,
+            String idToken,
+            String refreshToken,
+            long expiresAtEpochSeconds,
+            String scope) {
     }
 
     public GoogleOAuthService(
@@ -167,6 +185,13 @@ public class GoogleOAuthService {
         return configuredRedirectUri;
     }
 
+    /**
+     * Windows-ROOT + 기본 cacerts 신뢰 설정이 적용된 공용 HttpClient를 반환합니다.
+     */
+    public HttpClient getHttpClient() {
+        return httpClient;
+    }
+
     public String generateRandomToken() {
         byte[] bytes = new byte[32];
         secureRandom.nextBytes(bytes);
@@ -188,12 +213,14 @@ public class GoogleOAuthService {
         params.put("client_id", clientId);
         params.put("redirect_uri", redirectUri);
         params.put("response_type", "code");
-        params.put("scope", "openid email profile");
+        params.put("scope", OAUTH_SCOPES);
+        params.put("access_type", "offline");
+        params.put("include_granted_scopes", "true");
         params.put("state", state);
         params.put("nonce", nonce);
         params.put("code_challenge", codeChallenge);
         params.put("code_challenge_method", "S256");
-        params.put("prompt", "select_account");
+        params.put("prompt", "select_account consent");
 
         return GOOGLE_AUTH_URL + "?" + toFormUrlEncoded(params);
     }
@@ -202,10 +229,80 @@ public class GoogleOAuthService {
                                           String redirectUri,
                                           String codeVerifier,
                                           String expectedNonce) {
+        return authenticateWithTokens(authorizationCode, redirectUri, codeVerifier, expectedNonce).profile();
+    }
+
+    /**
+     * Google OAuth 인증 코드 교환, id_token 보안 검증 및 Google Drive 업로드용 토큰 정보를 함께 반환합니다.
+     */
+    public GoogleAuthResult authenticateWithTokens(String authorizationCode,
+                                                   String redirectUri,
+                                                   String codeVerifier,
+                                                   String expectedNonce) {
         TokenExchangeResult tokens = exchangeCodeForTokens(authorizationCode, redirectUri, codeVerifier);
         GoogleUserProfile profile = fetchUserProfile(tokens.accessToken());
         verifyIdTokenClaims(tokens.idToken(), expectedNonce, profile.sub());
-        return profile;
+        boolean driveGranted = hasDriveFileScope(tokens.scope());
+        return new GoogleAuthResult(
+                profile,
+                tokens.accessToken(),
+                tokens.refreshToken(),
+                tokens.expiresAtEpochSeconds(),
+                driveGranted
+        );
+    }
+
+    /**
+     * Google OAuth refresh_token으로 만료된 액세스 토큰을 갱신합니다.
+     */
+    public RefreshedToken refreshAccessToken(String refreshToken) {
+        if (refreshToken == null || refreshToken.isBlank()) {
+            throw new IllegalStateException("Google refresh_token is missing");
+        }
+        try {
+            Map<String, String> form = new LinkedHashMap<>();
+            form.put("client_id", clientId);
+            form.put("client_secret", clientSecret);
+            form.put("refresh_token", refreshToken);
+            form.put("grant_type", "refresh_token");
+
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(GOOGLE_TOKEN_URL))
+                    .timeout(Duration.ofSeconds(10))
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .POST(HttpRequest.BodyPublishers.ofString(toFormUrlEncoded(form), StandardCharsets.UTF_8))
+                    .build();
+
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                throw new IllegalStateException("Google token refresh failed with status " + response.statusCode());
+            }
+
+            JsonNode json = objectMapper.readTree(response.body());
+            String accessToken = json.hasNonNull("access_token") ? json.get("access_token").asString("") : "";
+            long expiresIn = json.hasNonNull("expires_in") ? json.get("expires_in").asLong(3600L) : 3600L;
+            if (accessToken.isBlank()) {
+                throw new IllegalStateException("Google token refresh response missing access_token");
+            }
+            long expiresAt = Instant.now().getEpochSecond() + Math.max(60L, expiresIn);
+            return new RefreshedToken(accessToken, expiresAt);
+        } catch (IllegalStateException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("Google token refresh error", e);
+        }
+    }
+
+    public boolean hasDriveFileScope(String grantedScope) {
+        if (grantedScope == null || grantedScope.isBlank()) {
+            return false;
+        }
+        for (String token : grantedScope.trim().split("\\s+")) {
+            if (DRIVE_FILE_SCOPE.equals(token) || "https://www.googleapis.com/auth/drive".equals(token)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -295,10 +392,14 @@ public class GoogleOAuthService {
             JsonNode json = objectMapper.readTree(response.body());
             String accessToken = json.hasNonNull("access_token") ? json.get("access_token").asString("") : "";
             String idToken = json.hasNonNull("id_token") ? json.get("id_token").asString("") : "";
+            String refreshToken = json.hasNonNull("refresh_token") ? json.get("refresh_token").asString("") : "";
+            long expiresIn = json.hasNonNull("expires_in") ? json.get("expires_in").asLong(3600L) : 3600L;
+            String scope = json.hasNonNull("scope") ? json.get("scope").asString("") : "";
             if (accessToken.isBlank() || idToken.isBlank()) {
                 throw new IllegalStateException("Google token response missing access_token or id_token");
             }
-            return new TokenExchangeResult(accessToken, idToken);
+            long expiresAt = Instant.now().getEpochSecond() + Math.max(60L, expiresIn);
+            return new TokenExchangeResult(accessToken, idToken, refreshToken, expiresAt, scope);
         } catch (IllegalStateException e) {
             throw e;
         } catch (Exception e) {
