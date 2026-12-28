@@ -29,4 +29,8 @@ public final class SessionKeys {
     public static final String GOOGLE_DRIVE_ENABLED = "HE_GOOGLE_DRIVE_ENABLED";
     /** 카메라 등록 시 사용자가 선택한 Google Drive 자동 업로드 활성화 여부 */
     public static final String GOOGLE_DRIVE_OPT_IN = "HE_GOOGLE_DRIVE_OPT_IN";
+    /** 세션 하이재킹 방어용 User-Agent SHA-256 핑거프린트 */
+    public static final String UA_FINGERPRINT = "HE_SESSION_UA_HASH";
+    /** 세션 절대 수명(14일) 검증용 최초 인증 시각(epoch ms) */
+    public static final String CREATED_EPOCH_MS = "HE_SESSION_CREATED_MS";
 }
