@@ -893,33 +893,56 @@ document.addEventListener("DOMContentLoaded", function () {
                 if (!entry || entry.mode !== 'server-relay' || !entry.e2eeCtx || !window.HomeEyeE2EE) {
                     return;
                 }
-                const plainBuffer = await window.HomeEyeE2EE.decryptFrame(
-                    entry.e2eeCtx,
-                    message.iv,
-                    message.seq,
-                    message.ct
-                );
-                if (!plainBuffer) {
-                    return; // 복호화 실패·위변조·재전송 프레임 즉시 폐기
+                // 복호화 중 새 프레임이 도착하면 오래된 중간 프레임은 덮어써서 지연(lag) 누적을 방지
+                entry.pendingRelayFrame = {
+                    iv: message.iv,
+                    seq: message.seq,
+                    ct: message.ct
+                };
+                if (entry.isDecryptingRelay) {
+                    return;
                 }
-                const blob = new Blob([plainBuffer], { type: 'image/jpeg' });
-                const objectUrl = URL.createObjectURL(blob);
-                const prevUrl = entry.lastRelayObjectUrl;
-                entry.lastRelayObjectUrl = objectUrl;
+                entry.isDecryptingRelay = true;
+                try {
+                    while (entry.pendingRelayFrame && peers.get(peerToken) === entry && entry.mode === 'server-relay') {
+                        const frame = entry.pendingRelayFrame;
+                        entry.pendingRelayFrame = null;
 
-                clearConnectTimer(entry);
-                entry.els.relayImg.src = objectUrl;
-                if (prevUrl) {
-                    URL.revokeObjectURL(prevUrl);
-                }
-                entry.els.relayImg.style.display = 'block';
-                entry.els.video.style.display = 'none';
-                entry.els.loadingEl.style.display = 'none';
-                entry.els.dotEl.className = 'live-dot connected';
-                entry.els.stateEl.textContent = formatLiveStateLabel(entry);
-                if (!entry.connected) {
-                    entry.connected = true;
-                    updateLayoutAndStatus();
+                        const plainBuffer = await window.HomeEyeE2EE.decryptFrame(
+                            entry.e2eeCtx,
+                            frame.iv,
+                            frame.seq,
+                            frame.ct
+                        );
+                        if (!plainBuffer) {
+                            continue; // 복호화 실패·위변조·재전송 프레임 즉시 폐기
+                        }
+                        const header = new Uint8Array(plainBuffer, 0, Math.min(12, plainBuffer.byteLength));
+                        const isWebp = header.length >= 12
+                            && header[0] === 0x52 && header[1] === 0x49 && header[2] === 0x46 && header[3] === 0x46
+                            && header[8] === 0x57 && header[9] === 0x45 && header[10] === 0x42 && header[11] === 0x50;
+                        const blob = new Blob([plainBuffer], { type: isWebp ? 'image/webp' : 'image/jpeg' });
+                        const objectUrl = URL.createObjectURL(blob);
+                        const prevUrl = entry.lastRelayObjectUrl;
+                        entry.lastRelayObjectUrl = objectUrl;
+
+                        clearConnectTimer(entry);
+                        entry.els.relayImg.src = objectUrl;
+                        if (prevUrl) {
+                            URL.revokeObjectURL(prevUrl);
+                        }
+                        entry.els.relayImg.style.display = 'block';
+                        entry.els.video.style.display = 'none';
+                        entry.els.loadingEl.style.display = 'none';
+                        entry.els.dotEl.className = 'live-dot connected';
+                        entry.els.stateEl.textContent = formatLiveStateLabel(entry);
+                        if (!entry.connected) {
+                            entry.connected = true;
+                            updateLayoutAndStatus();
+                        }
+                    }
+                } finally {
+                    entry.isDecryptingRelay = false;
                 }
             } else if (message.type === 'camera_disconnected') {
                 removeCamera(peerToken);
