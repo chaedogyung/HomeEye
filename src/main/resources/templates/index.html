@@ -75,13 +75,66 @@
         </div>
     </div>
 
-    <!-- 하단 링크 (로그인/로그아웃/원격 전체 로그아웃) -->
-    <div class="footer" style="display: flex; justify-content: center; gap: 18px; flex-wrap: wrap;">
+    <!-- 하단 링크 (공지·고객센터 / 비밀번호 변경 / 로그인·로그아웃·원격 전체 로그아웃) -->
+    <div class="footer" style="display: flex; justify-content: center; gap: 16px; flex-wrap: wrap;">
+        <a href="#" class="footer-link" id="openSupportLink"><i class="fa-solid fa-headset"></i> 공지 · 고객센터</a>
+        <a href="#" class="footer-link" id="openChangePwLink" style="display: none;"><i class="fa-solid fa-key"></i> 비밀번호 변경</a>
         <a th:href="@{/login}" class="footer-link" id="loginLink">로그인 및 회원가입</a>
         <a href="#" class="footer-link" id="logoutLink" style="display: none;">로그아웃</a>
         <a href="#" class="footer-link" id="logoutAllLink" style="display: none; color: #fca5a5;">모든 기기 원격 로그아웃</a>
     </div>
 
+</div>
+
+<!-- 공지사항 · FAQ · 고객센터(민원/문의 접수 & 답변 확인) 모달 -->
+<div id="supportModal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.72); z-index:9000; align-items:center; justify-content:center; padding:16px;">
+    <div style="width:100%; max-width:520px; max-height:86vh; background:#1e293b; color:#f8fafc; border-radius:14px; border:1px solid #334155; display:flex; flex-direction:column; overflow:hidden;">
+        <div style="padding:14px 18px; border-bottom:1px solid #334155; display:flex; justify-content:space-between; align-items:center;">
+            <strong style="font-size:1rem;"><i class="fa-solid fa-headset"></i> HomeEye 공지 · 고객센터</strong>
+            <button type="button" id="closeSupportModal" style="background:none; border:none; color:#94a3b8; font-size:1.1rem; cursor:pointer;">✕</button>
+        </div>
+        <div style="display:flex; gap:8px; padding:10px 18px; border-bottom:1px solid #334155;">
+            <button type="button" id="tabNotices" style="flex:1; padding:8px; border:none; border-radius:8px; background:#2563eb; color:#fff; font-weight:bold; cursor:pointer;">공지 · FAQ</button>
+            <button type="button" id="tabInquiry" style="flex:1; padding:8px; border:none; border-radius:8px; background:#334155; color:#cbd5e1; font-weight:bold; cursor:pointer;">문의 · 민원 접수</button>
+        </div>
+        <div style="padding:16px 18px; overflow-y:auto; flex:1;">
+            <div id="supportNoticesPane"></div>
+            <div id="supportInquiryPane" style="display:none;">
+                <form id="userTicketForm" style="display:flex; flex-direction:column; gap:10px; margin-bottom:16px;">
+                    <select id="userTicketCategory" style="padding:8px; border-radius:8px; border:1px solid #475569; background:#0f172a; color:#fff;">
+                        <option value="BUG">문제제기 / 오류 신고</option>
+                        <option value="USAGE">사용법 문의</option>
+                        <option value="COMPLAINT">불만사항</option>
+                        <option value="FEATURE">기능 요구사항</option>
+                        <option value="CIVIL">민원제기</option>
+                        <option value="SECURITY">보안 신고</option>
+                        <option value="ETC">기타</option>
+                    </select>
+                    <input type="text" id="userTicketTitle" minlength="2" maxlength="200" required placeholder="제목 (2~200자)" style="padding:8px 10px; border-radius:8px; border:1px solid #475569; background:#0f172a; color:#fff;">
+                    <textarea id="userTicketContent" rows="4" minlength="5" maxlength="5000" required placeholder="불편하신 점이나 요청사항을 자세히 적어주세요 (5~5,000자)" style="padding:8px 10px; border-radius:8px; border:1px solid #475569; background:#0f172a; color:#fff; resize:vertical;"></textarea>
+                    <button type="submit" style="padding:10px; border:none; border-radius:8px; background:#2563eb; color:#fff; font-weight:bold; cursor:pointer;">문의 / 민원 접수하기</button>
+                </form>
+                <div style="font-weight:bold; font-size:0.9rem; margin-bottom:8px; color:#93c5fd;">내가 접수한 문의 및 관리자 답변</div>
+                <div id="myTicketsList"></div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 비밀번호 변경 모달 -->
+<div id="changePwModal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.72); z-index:9000; align-items:center; justify-content:center; padding:16px;">
+    <div style="width:100%; max-width:400px; background:#1e293b; color:#f8fafc; border-radius:14px; border:1px solid #334155; padding:18px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+            <strong style="font-size:1rem;"><i class="fa-solid fa-key"></i> 비밀번호 변경</strong>
+            <button type="button" id="closeChangePwModal" style="background:none; border:none; color:#94a3b8; font-size:1.1rem; cursor:pointer;">✕</button>
+        </div>
+        <form id="changePwForm" style="display:flex; flex-direction:column; gap:10px;">
+            <input type="password" id="curPasswordInput" maxlength="128" required placeholder="현재 비밀번호" style="padding:9px 10px; border-radius:8px; border:1px solid #475569; background:#0f172a; color:#fff;">
+            <input type="password" id="newPasswordInput" minlength="8" maxlength="128" required placeholder="새 비밀번호 (8자 이상, 3종 이상 조합)" style="padding:9px 10px; border-radius:8px; border:1px solid #475569; background:#0f172a; color:#fff;">
+            <input type="password" id="confirmPasswordInput" minlength="8" maxlength="128" required placeholder="새 비밀번호 확인" style="padding:9px 10px; border-radius:8px; border:1px solid #475569; background:#0f172a; color:#fff;">
+            <button type="submit" style="padding:10px; border:none; border-radius:8px; background:#2563eb; color:#fff; font-weight:bold; cursor:pointer;">비밀번호 변경 (전체 기기 재로그인)</button>
+        </form>
+    </div>
 </div>
 
 <script th:src="@{/js/index.js}"></script>
