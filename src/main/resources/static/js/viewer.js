@@ -20,6 +20,44 @@ document.addEventListener("DOMContentLoaded", function () {
     const statusBadge = document.getElementById("statusBadge");
     const btnDisconnect = document.getElementById("btnDisconnect");
     const btnShowAll = document.getElementById("btnShowAll");
+    const btnSnapshot = document.getElementById("btnSnapshot");
+    const btnFullscreen = document.getElementById("btnFullscreen");
+
+    // 로컬 스냅샷 캡처 (서버 업로드 없이 브라우저 메모리에서 즉시 PNG 저장)
+    if (btnSnapshot) {
+        btnSnapshot.addEventListener("click", () => {
+            const targetVideo = cameraGrid ? cameraGrid.querySelector("video") : null;
+            const targetImg = cameraGrid ? cameraGrid.querySelector("img") : null;
+            const canvas = document.createElement("canvas");
+            if (targetVideo && targetVideo.videoWidth > 0 && targetVideo.videoHeight > 0) {
+                canvas.width = targetVideo.videoWidth;
+                canvas.height = targetVideo.videoHeight;
+                canvas.getContext("2d").drawImage(targetVideo, 0, 0, canvas.width, canvas.height);
+            } else if (targetImg && targetImg.naturalWidth > 0) {
+                canvas.width = targetImg.naturalWidth;
+                canvas.height = targetImg.naturalHeight;
+                canvas.getContext("2d").drawImage(targetImg, 0, 0, canvas.width, canvas.height);
+            } else {
+                alert("캡처할 활성 CCTV 영상이 없습니다.");
+                return;
+            }
+            const link = document.createElement("a");
+            const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+            link.download = `HomeEye_Snapshot_${ts}.png`;
+            link.href = canvas.toDataURL("image/png");
+            link.click();
+        });
+    }
+
+    if (btnFullscreen) {
+        btnFullscreen.addEventListener("click", () => {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen?.().catch(() => {});
+            } else {
+                document.exitFullscreen?.().catch(() => {});
+            }
+        });
+    }
 
     let focusedPeerToken = null;
     let signalingSocket = null;
