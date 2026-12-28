@@ -3,6 +3,7 @@ package com.homeEye.controller;
 import com.homeEye.handler.SignalingHandler;
 import com.homeEye.security.CryptoUtil;
 import com.homeEye.security.DeviceCookieManager;
+import com.homeEye.security.SessionHardening;
 import com.homeEye.security.SessionKeys;
 import com.homeEye.security.WsTicketManager;
 import com.homeEye.security.XssDecode;
@@ -16,6 +17,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -134,6 +136,7 @@ public class BffController {
             session.removeAttribute(SessionKeys.GOOGLE_ACCESS_TOKEN);
             session.removeAttribute(SessionKeys.GOOGLE_REFRESH_TOKEN);
             session.removeAttribute(SessionKeys.GOOGLE_TOKEN_EXPIRES_AT);
+            SessionHardening.bindAuthenticatedSession(session, request);
 
             // 브라우저에는 JWT·리프레시 토큰·이메일을 내려주지 않음
             return ResponseEntity.ok(Map.of("message", "로그인 성공"));
@@ -144,7 +147,7 @@ public class BffController {
     }
 
     @PostMapping("/auth/logout")
-    public ResponseEntity<Map<String, String>> logout(HttpServletRequest request) {
+    public ResponseEntity<Map<String, String>> logout(HttpServletRequest request, HttpServletResponse response) {
         HttpSession session = request.getSession(false);
         if (session != null) {
             String jwtToken = getSessionJwt(session);
@@ -161,6 +164,7 @@ public class BffController {
                     .ifPresent(deviceId -> signalingHandler.disconnectDeviceSessions(email, deviceId));
             session.invalidate();
         }
+        SessionHardening.expireSessionCookie(request, response);
         return ResponseEntity.ok(Map.of("message", "로그아웃 되었습니다."));
     }
 
@@ -168,7 +172,7 @@ public class BffController {
      * 계정에 로그인된 모든 기기의 토큰을 DB에서 즉시 무효화하고 활성 WebSocket 연결을 종료합니다.
      */
     @PostMapping("/auth/logout-all")
-    public ResponseEntity<?> logoutAll(HttpServletRequest request) {
+    public ResponseEntity<?> logoutAll(HttpServletRequest request, HttpServletResponse response) {
         HttpSession session = request.getSession(false);
         if (getSessionJwt(session) == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "로그인이 필요합니다."));
@@ -180,6 +184,7 @@ public class BffController {
 
         signalingHandler.disconnectUserSessions(email);
         session.invalidate();
+        SessionHardening.expireSessionCookie(request, response);
 
         if (res.statusCode() == 401) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "이미 만료된 세션입니다."));
@@ -215,6 +220,143 @@ public class BffController {
 
         signalingHandler.disconnectDeviceSessions(getSessionEmail(session), targetDeviceId);
         return ResponseEntity.status(res.statusCode()).body(res.body());
+    }
+
+    /**
+     * 암호화된 deviceToken을 복호화하여 해당 기기의 이름을 안전하게 변경합니다.
+     */
+    @PostMapping("/devices/rename")
+    public ResponseEntity<?> renameDevice(@RequestBody Map<String, Object> body,
+                                          HttpServletRequest request) {
+        HttpSession session = request.getSession(false);
+        if (getSessionJwt(session) == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "로그인이 필요합니다."));
+        }
+        String deviceToken = body != null && body.get("deviceToken") != null ? String.valueOf(body.get("deviceToken")) : null;
+        String rawName = body != null && body.get("deviceName") != null ? String.valueOf(body.get("deviceName")) : null;
+        Optional<String> rawDeviceIdOpt = cryptoUtil.tryDecrypt(deviceToken);
+        if (rawDeviceIdOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("message", "유효하지 않은 기기 토큰입니다."));
+        }
+        String cleanName = XssDecode.cleanXss(rawName);
+        if (cleanName == null || cleanName.isBlank() || cleanName.length() > 60) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("message", "기기 이름은 1~60자 사이로 입력해 주세요."));
+        }
+
+        String myDeviceId = deviceCookieManager.resolveDeviceId(request).orElse(null);
+        DataApiClient.ApiResult res = postAuthorizedWithRefresh(
+                session, request, myDeviceId, "/api/devices/rename",
+                Map.of("deviceId", rawDeviceIdOpt.get(), "deviceName", cleanName));
+        if (res.statusCode() == 401) {
+            session.invalidate();
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "세션이 만료되었습니다."));
+        }
+        return ResponseEntity.status(res.statusCode())
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(res.body());
+    }
+
+    /**
+     * 일반 계정 비밀번호 변경 — 변경 성공 시 모든 기기 WebSocket 및 세션을 즉시 종료하여 보안을 강화합니다.
+     */
+    @PostMapping("/auth/change-password")
+    public ResponseEntity<?> changePassword(@RequestBody Map<String, String> body,
+                                            HttpServletRequest request,
+                                            HttpServletResponse response) {
+        HttpSession session = request.getSession(false);
+        if (getSessionJwt(session) == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "로그인이 필요합니다."));
+        }
+        String currentPassword = body != null ? body.get("currentPassword") : null;
+        String newPassword = body != null ? body.get("newPassword") : null;
+        if (currentPassword == null || currentPassword.isBlank() || newPassword == null || newPassword.isBlank()) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("message", "현재 비밀번호와 새 비밀번호를 모두 입력해 주세요."));
+        }
+
+        String email = getSessionEmail(session);
+        String myDeviceId = deviceCookieManager.resolveDeviceId(request).orElse(null);
+        DataApiClient.ApiResult res = postAuthorizedWithRefresh(
+                session, request, myDeviceId, "/api/auth/change-password",
+                Map.of("currentPassword", currentPassword, "newPassword", newPassword));
+
+        if (res.isOk()) {
+            signalingHandler.disconnectUserSessions(email);
+            session.invalidate();
+            SessionHardening.expireSessionCookie(request, response);
+        }
+        return ResponseEntity.status(res.statusCode())
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(res.body());
+    }
+
+    /**
+     * HomeEyeAdmin에서 게시한 공지사항·사용법 가이드·FAQ 목록을 조회합니다.
+     */
+    @GetMapping("/support/notices")
+    public ResponseEntity<String> getSupportNotices() {
+        DataApiClient.ApiResult res = dataApiClient.getPublic("/api/support/notices");
+        return ResponseEntity.status(res.statusCode())
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(res.body());
+    }
+
+    /**
+     * 로그인한 사용자가 접수한 고객 문의/민원 내역과 관리자 답변을 조회합니다.
+     */
+    @GetMapping("/support/tickets/my")
+    public ResponseEntity<String> getMySupportTickets(HttpServletRequest request) {
+        HttpSession session = request.getSession(false);
+        String jwt = getSessionJwt(session);
+        if (jwt == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body("{\"message\":\"로그인이 필요합니다.\"}");
+        }
+        DataApiClient.ApiResult res = dataApiClient.getAuthorized("/api/support/tickets/my", jwt);
+        return ResponseEntity.status(res.statusCode())
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(res.body());
+    }
+
+    /**
+     * 고객 문제제기·사용법 문의·불만사항·기능 요구사항·민원을 접수합니다.
+     */
+    @PostMapping("/support/tickets")
+    public ResponseEntity<String> submitSupportTicket(@RequestBody Map<String, String> body,
+                                                      HttpServletRequest request) {
+        HttpSession session = request.getSession(false);
+        if (getSessionJwt(session) == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body("{\"message\":\"로그인이 필요합니다.\"}");
+        }
+        String title = body != null ? XssDecode.cleanXss(body.get("title")) : null;
+        String content = body != null ? XssDecode.cleanXss(body.get("content")) : null;
+        if (title == null || title.length() < 2 || title.length() > 200) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body("{\"message\":\"제목은 2자 이상 200자 이하로 입력해 주세요.\"}");
+        }
+        if (content == null || content.length() < 5 || content.length() > 5000) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body("{\"message\":\"상세 내용은 5자 이상 5,000자 이하로 입력해 주세요.\"}");
+        }
+
+        Map<String, String> payload = new HashMap<>();
+        payload.put("category", body.getOrDefault("category", "ETC"));
+        payload.put("priority", body.getOrDefault("priority", "NORMAL"));
+        payload.put("title", title);
+        payload.put("content", content);
+        payload.put("deviceInfo", XssDecode.cleanXss(body.getOrDefault("deviceInfo", "")));
+        payload.put("clientIp", resolveClientIp(request));
+
+        String myDeviceId = deviceCookieManager.resolveDeviceId(request).orElse(null);
+        DataApiClient.ApiResult res = postAuthorizedWithRefresh(
+                session, request, myDeviceId, "/api/support/tickets", payload);
+        return ResponseEntity.status(res.statusCode())
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(res.body());
     }
 
     /**
