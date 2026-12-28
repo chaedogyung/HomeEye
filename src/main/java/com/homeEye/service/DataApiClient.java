@@ -64,6 +64,14 @@ public class DataApiClient {
         return sendPost(path, null, internalApiSecret, payload);
     }
 
+    public ApiResult getPublic(String path) {
+        return sendGet(path, null);
+    }
+
+    public ApiResult getAuthorized(String path, String jwtToken) {
+        return sendGet(path, jwtToken);
+    }
+
     public void recordAccessLogAsync(String jwtToken,
                                      String deviceId,
                                      String deviceName,
@@ -126,6 +134,28 @@ public class DataApiClient {
             }
             if (internalSecret != null && !internalSecret.isBlank()) {
                 builder.header("X-HomeEye-Internal-Secret", internalSecret);
+            }
+
+            HttpResponse<String> response = httpClient.send(
+                    builder.build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)
+            );
+            return new ApiResult(response.statusCode(), response.body());
+        } catch (Exception e) {
+            return new ApiResult(502, "데이터 서버 연결에 실패했습니다.");
+        }
+    }
+
+    private ApiResult sendGet(String path, String jwtToken) {
+        try {
+            HttpRequest.Builder builder = HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl + path))
+                    .timeout(Duration.ofSeconds(10))
+                    .header("Accept", "application/json")
+                    .GET();
+
+            if (jwtToken != null && !jwtToken.isBlank()) {
+                builder.header("Authorization", "Bearer " + jwtToken);
             }
 
             HttpResponse<String> response = httpClient.send(
