@@ -1,6 +1,7 @@
 package com.homeEye.controller;
 
 import com.homeEye.security.DeviceCookieManager;
+import com.homeEye.security.SessionHardening;
 import com.homeEye.security.SessionKeys;
 import com.homeEye.service.DataApiClient;
 import com.homeEye.service.GoogleOAuthService;
@@ -170,6 +171,7 @@ public class GoogleOAuthController {
             if (authResult.refreshToken() != null && !authResult.refreshToken().isBlank()) {
                 authSession.setAttribute(SessionKeys.GOOGLE_REFRESH_TOKEN, authResult.refreshToken());
             }
+            SessionHardening.bindAuthenticatedSession(authSession, request);
 
             return "redirect:/";
         } catch (Exception e) {
