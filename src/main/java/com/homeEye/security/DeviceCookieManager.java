@@ -60,7 +60,7 @@ public class DeviceCookieManager {
         String encrypted = cryptoUtil.encrypt(deviceId);
         ResponseCookie cookie = ResponseCookie.from(COOKIE_NAME, encrypted)
                 .httpOnly(true)
-                .secure(request.isSecure())
+                .secure(SessionHardening.isHttps(request))
                 .path("/")
                 .sameSite("Lax")
                 .maxAge(COOKIE_MAX_AGE)
