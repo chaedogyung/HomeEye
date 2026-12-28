@@ -302,6 +302,28 @@ document.addEventListener("DOMContentLoaded", function () {
         }, delay);
     }
 
+    const RELAY_TARGET_INTERVAL_MS = 80;       // 목표 12.5 FPS (기존 160ms 대비 2배)
+    const RELAY_BACKPRESSURE_INTERVAL_MS = 120;
+    const RELAY_MAX_BUFFERED_BYTES = 96 * 1024; // 96KB 초과 시 프레임 드롭으로 지연 누적 방지
+    const RELAY_SOFT_BUFFERED_BYTES = 32 * 1024;
+    let relayMimeType = null;
+
+    function detectRelayMimeType(canvas) {
+        if (relayMimeType) return relayMimeType;
+        try {
+            const probe = document.createElement('canvas');
+            probe.width = 2;
+            probe.height = 2;
+            if (probe.toDataURL('image/webp').startsWith('data:image/webp')) {
+                relayMimeType = 'image/webp';
+                return relayMimeType;
+            }
+        } catch (_) {
+        }
+        relayMimeType = 'image/jpeg';
+        return relayMimeType;
+    }
+
     // 종단간 암호화(AES-256-GCM) 서버 중계 스트리밍 폴백 루프 (E2EE 키가 확립된 뷰어에만 암호문 전송)
     function ensureRelayLoop() {
         if (relayTimer || relayViewers.size === 0) return;
@@ -309,23 +331,38 @@ document.addEventListener("DOMContentLoaded", function () {
             relayCanvas = document.createElement('canvas');
             relayCtx = relayCanvas.getContext('2d');
         }
+        const mimeType = detectRelayMimeType(relayCanvas);
 
-        relayTimer = setInterval(() => {
+        function scheduleNext(delayMs) {
+            if (relayViewers.size === 0) {
+                stopRelayLoop();
+                return;
+            }
+            relayTimer = setTimeout(sendNextRelayFrame, Math.max(10, delayMs));
+        }
+
+        function sendNextRelayFrame() {
+            relayTimer = null;
             if (relayViewers.size === 0) {
                 stopRelayLoop();
                 return;
             }
             if (isEncodingRelayFrame || !signalingSocket || signalingSocket.readyState !== WebSocket.OPEN) {
+                scheduleNext(60);
                 return;
             }
-            // 네트워크 혼잡 시 버퍼 누적 방지
-            if (signalingSocket.bufferedAmount > 256 * 1024) {
+            // 네트워크 혼잡 시 버퍼 누적 방지 (지연 누적 대신 최신 프레임 우선)
+            const buffered = signalingSocket.bufferedAmount || 0;
+            if (buffered > RELAY_MAX_BUFFERED_BYTES) {
+                scheduleNext(60);
                 return;
             }
             if (!videoElement || videoElement.readyState < 2 || !videoElement.videoWidth) {
+                scheduleNext(80);
                 return;
             }
 
+            const startedAt = performance.now();
             const srcW = videoElement.videoWidth;
             const srcH = videoElement.videoHeight;
             const targetW = Math.min(640, srcW);
@@ -364,17 +401,25 @@ document.addEventListener("DOMContentLoaded", function () {
                     } catch (_) {
                     } finally {
                         isEncodingRelayFrame = false;
+                        const elapsed = performance.now() - startedAt;
+                        const targetInterval = (signalingSocket && signalingSocket.bufferedAmount > RELAY_SOFT_BUFFERED_BYTES)
+                            ? RELAY_BACKPRESSURE_INTERVAL_MS
+                            : RELAY_TARGET_INTERVAL_MS;
+                        scheduleNext(targetInterval - elapsed);
                     }
-                }, 'image/jpeg', 0.62);
+                }, mimeType, 0.60);
             } catch (_) {
                 isEncodingRelayFrame = false;
+                scheduleNext(RELAY_TARGET_INTERVAL_MS);
             }
-        }, 160);
+        }
+
+        scheduleNext(0);
     }
 
     function stopRelayLoop() {
         if (relayTimer) {
-            clearInterval(relayTimer);
+            clearTimeout(relayTimer);
             relayTimer = null;
         }
         isEncodingRelayFrame = false;
