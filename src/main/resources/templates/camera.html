@@ -57,12 +57,22 @@
         <button class="control-btn" id="btnSwitchCamera" title="카메라 전환">
             <i class="fa-solid fa-camera-rotate"></i>
         </button>
-        <button class="control-btn drive-toggle-btn" id="btnToggleDriveRec" title="Google Drive 자동 녹화 일시정지/재개" style="display: none; margin-left: 20px;">
+        <button class="control-btn" id="btnPowerSave" title="화면 절전 모드 (OLED 번인·배터리 절약)" style="margin-left: 16px;">
+            <i class="fa-solid fa-moon"></i>
+        </button>
+        <button class="control-btn drive-toggle-btn" id="btnToggleDriveRec" title="Google Drive 자동 녹화 일시정지/재개" style="display: none; margin-left: 16px;">
             <i class="fa-brands fa-google-drive"></i>
         </button>
-        <button class="control-btn" id="btnStopCamera" title="방송 종료" style="color: #ff4757; margin-left: 20px;">
+        <button class="control-btn" id="btnStopCamera" title="방송 종료" style="color: #ff4757; margin-left: 16px;">
             <i class="fa-solid fa-stop"></i>
         </button>
+    </div>
+
+    <!-- OLED 절전 블랙 스크린 오버레이 (송출·녹화는 계속 유지) -->
+    <div id="powerSaveOverlay" style="display:none; position:fixed; inset:0; background:#000000; z-index:9999; flex-direction:column; align-items:center; justify-content:center; color:#475569; cursor:pointer; user-select:none;">
+        <div id="powerSaveClock" style="font-size:2.4rem; font-weight:700; letter-spacing:2px; color:#334155;">00:00</div>
+        <div style="margin-top:10px; font-size:0.85rem; color:#475569;">● HomeEye CCTV 절전 송출 중</div>
+        <div style="margin-top:6px; font-size:0.75rem; color:#334155;">화면을 터치하면 복귀합니다</div>
     </div>
 
 </div>
