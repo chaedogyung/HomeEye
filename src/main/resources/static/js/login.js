@@ -118,6 +118,26 @@ $(document).ready(function () {
         });
     });
 
+    // 비밀번호 강도 실시간 안내 (백엔드 PasswordSecurityValidator 정책과 동일)
+    $('#signupPassword').on('input', function () {
+        const pw = $(this).val() || '';
+        const $meter = $('#pwStrengthMeter');
+        if (!pw) { $meter.text(''); return; }
+        let cats = 0;
+        if (/[a-z]/.test(pw)) cats++;
+        if (/[A-Z]/.test(pw)) cats++;
+        if (/[0-9]/.test(pw)) cats++;
+        if (/[^A-Za-z0-9]/.test(pw)) cats++;
+
+        if (pw.length < 8 || cats < 3) {
+            $meter.css('color', '#f87171').text('보안 강도: 약함 — 8자 이상 + 대/소문자·숫자·특수문자 중 3종 이상 조합 필요');
+        } else if (pw.length >= 12 && cats === 4) {
+            $meter.css('color', '#4ade80').text('보안 강도: 매우 안전');
+        } else {
+            $meter.css('color', '#60a5fa').text('보안 강도: 안전 (가입 가능)');
+        }
+    });
+
     // 4. 로그인 요청 처리 (JWT는 서버 세션에만 저장, 브라우저는 HttpOnly 세션 쿠키만 보유)
     $('#loginForm').on('submit', function (e) {
         e.preventDefault();
@@ -145,7 +165,14 @@ $(document).ready(function () {
                 }, 1000);
             },
             error: function (xhr) {
-                if (xhr.status === 401) {
+                if (xhr.status === 429) {
+                    try {
+                        const res = JSON.parse(xhr.responseText);
+                        showMessage(res.message || "로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.", 'error');
+                    } catch (e) {
+                        showMessage("로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.", 'error');
+                    }
+                } else if (xhr.status === 401) {
                     showMessage("이메일 또는 비밀번호를 다시 확인해주세요.", 'error');
                 } else {
                     showMessage("서버 오류가 발생했습니다. 잠시 후 시도해주세요.", 'error');
