@@ -235,6 +235,13 @@ document.addEventListener("DOMContentLoaded", function () {
                 btnGroup.appendChild(remoteLogoutBtn);
             }
 
+            const renameBtn = document.createElement('button');
+            renameBtn.innerHTML = '<i class="fa-solid fa-pen"></i>';
+            renameBtn.title = '기기 이름 변경';
+            renameBtn.style = 'padding: 8px 10px; border: 1px solid rgba(96,165,250,0.5); border-radius: 5px; background: rgba(59,130,246,0.15); color: #93c5fd; cursor: pointer;';
+            renameBtn.onclick = () => renameDevice(device);
+            btnGroup.appendChild(renameBtn);
+
             const deleteBtn = document.createElement('button');
             deleteBtn.innerHTML = '<i class="fa-solid fa-trash"></i>';
             deleteBtn.title = '기기 삭제';
@@ -436,6 +443,32 @@ document.addEventListener("DOMContentLoaded", function () {
             });
     }
 
+    function renameDevice(device) {
+        const nextName = prompt(`'${device.deviceName}'의 새 이름을 입력하세요 (1~60자)`, device.deviceName);
+        if (!nextName || !nextName.trim()) return;
+        const trimmed = nextName.trim();
+        if (trimmed.length > 60) {
+            alert("기기 이름은 최대 60자까지 입력할 수 있습니다.");
+            return;
+        }
+        fetch('/bff/devices/rename', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ deviceToken: device.deviceToken, deviceName: trimmed })
+        }).then(async res => {
+            if (res.status === 401) {
+                window.location.href = '/login';
+                return;
+            }
+            if (res.ok) {
+                window.location.reload();
+            } else {
+                const data = await res.json().catch(() => ({}));
+                alert(data.message || "기기 이름 변경에 실패했습니다.");
+            }
+        }).catch(() => alert("서버 연결 실패"));
+    }
+
     function deleteDevice(device) {
         if (!confirm(`'${device.deviceName}' 기기를 목록에서 삭제하시겠습니까?`)) return;
 
@@ -505,6 +538,193 @@ document.addEventListener("DOMContentLoaded", function () {
                     alert("모든 기기에서 원격 로그아웃되었습니다.");
                     window.location.href = '/login';
                 });
+        });
+    }
+
+    // 공지·고객센터 모달 & 비밀번호 변경 모달
+    const openSupportLink = document.getElementById("openSupportLink");
+    const supportModal = document.getElementById("supportModal");
+    const closeSupportModal = document.getElementById("closeSupportModal");
+    const tabNotices = document.getElementById("tabNotices");
+    const tabInquiry = document.getElementById("tabInquiry");
+    const supportNoticesPane = document.getElementById("supportNoticesPane");
+    const supportInquiryPane = document.getElementById("supportInquiryPane");
+    const userTicketForm = document.getElementById("userTicketForm");
+    const openChangePwLink = document.getElementById("openChangePwLink");
+    const changePwModal = document.getElementById("changePwModal");
+    const closeChangePwModal = document.getElementById("closeChangePwModal");
+    const changePwForm = document.getElementById("changePwForm");
+
+    // 로그인 상태일 때 비밀번호 변경 링크 표시 (세션 초기화 완료 후 확인)
+    setTimeout(() => {
+        if (isAuthenticated && openChangePwLink) {
+            openChangePwLink.style.display = 'inline';
+        }
+    }, 600);
+
+    function loadSupportNotices() {
+        if (!supportNoticesPane) return;
+        supportNoticesPane.textContent = '불러오는 중...';
+        fetch('/bff/support/notices')
+            .then(res => res.ok ? res.json() : [])
+            .then(list => {
+                supportNoticesPane.replaceChildren();
+                if (!Array.isArray(list) || list.length === 0) {
+                    const p = document.createElement('div');
+                    p.style = 'color:#94a3b8; font-size:0.85rem; text-align:center; padding:18px 0;';
+                    p.textContent = '등록된 공지사항·FAQ가 없습니다.';
+                    supportNoticesPane.appendChild(p);
+                    return;
+                }
+                list.forEach(n => {
+                    const card = document.createElement('div');
+                    card.style = 'background:rgba(15,23,42,0.7); border:1px solid #334155; border-radius:10px; padding:12px; margin-bottom:10px;';
+                    const title = document.createElement('div');
+                    title.style = 'font-weight:bold; font-size:0.92rem; color:#f8fafc; margin-bottom:6px;';
+                    title.textContent = `${n.pinned ? '[고정] ' : ''}[${n.category}] ${n.title}`;
+                    const content = document.createElement('div');
+                    content.style = 'font-size:0.83rem; color:#cbd5e1; white-space:pre-wrap; line-height:1.45;';
+                    content.textContent = n.content || '';
+                    card.append(title, content);
+                    supportNoticesPane.appendChild(card);
+                });
+            }).catch(() => {
+                supportNoticesPane.textContent = '공지사항을 불러오지 못했습니다.';
+            });
+    }
+
+    function loadMyTickets() {
+        const box = document.getElementById("myTicketsList");
+        if (!box) return;
+        if (!isAuthenticated) {
+            box.textContent = '로그인 후 문의 접수 및 답변 확인이 가능합니다.';
+            return;
+        }
+        fetch('/bff/support/tickets/my')
+            .then(res => res.ok ? res.json() : [])
+            .then(list => {
+                box.replaceChildren();
+                if (!Array.isArray(list) || list.length === 0) {
+                    const empty = document.createElement('div');
+                    empty.style = 'color:#94a3b8; font-size:0.82rem;';
+                    empty.textContent = '접수한 문의가 없습니다.';
+                    box.appendChild(empty);
+                    return;
+                }
+                list.forEach(t => {
+                    const card = document.createElement('div');
+                    card.style = 'background:rgba(15,23,42,0.7); border:1px solid #334155; border-radius:8px; padding:10px; margin-bottom:8px; font-size:0.82rem;';
+                    const head = document.createElement('div');
+                    head.style = 'font-weight:bold; color:#f8fafc; margin-bottom:4px;';
+                    head.textContent = `[${t.status}] ${t.title}`;
+                    const body = document.createElement('div');
+                    body.style = 'color:#cbd5e1; white-space:pre-wrap;';
+                    body.textContent = t.content || '';
+                    card.append(head, body);
+                    if (t.adminReply) {
+                        const rep = document.createElement('div');
+                        rep.style = 'margin-top:6px; padding:8px; background:rgba(37,99,235,0.2); border-radius:6px; color:#bfdbfe; white-space:pre-wrap;';
+                        rep.textContent = '관리자 답변: ' + t.adminReply;
+                        card.appendChild(rep);
+                    }
+                    box.appendChild(card);
+                });
+            }).catch(() => {});
+    }
+
+    if (openSupportLink && supportModal) {
+        openSupportLink.addEventListener("click", (e) => {
+            e.preventDefault();
+            supportModal.style.display = 'flex';
+            loadSupportNotices();
+        });
+        closeSupportModal?.addEventListener("click", () => { supportModal.style.display = 'none'; });
+        tabNotices?.addEventListener("click", () => {
+            tabNotices.style.background = '#2563eb'; tabNotices.style.color = '#fff';
+            tabInquiry.style.background = '#334155'; tabInquiry.style.color = '#cbd5e1';
+            supportNoticesPane.style.display = 'block';
+            supportInquiryPane.style.display = 'none';
+            loadSupportNotices();
+        });
+        tabInquiry?.addEventListener("click", () => {
+            tabInquiry.style.background = '#2563eb'; tabInquiry.style.color = '#fff';
+            tabNotices.style.background = '#334155'; tabNotices.style.color = '#cbd5e1';
+            supportNoticesPane.style.display = 'none';
+            supportInquiryPane.style.display = 'block';
+            loadMyTickets();
+        });
+    }
+
+    if (userTicketForm) {
+        userTicketForm.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            if (!isAuthenticated) {
+                alert("로그인이 필요합니다.");
+                window.location.href = '/login';
+                return;
+            }
+            const title = document.getElementById("userTicketTitle").value.trim();
+            const content = document.getElementById("userTicketContent").value.trim();
+            if (title.length < 2 || title.length > 200) {
+                alert("제목은 2자 이상 200자 이하로 입력해 주세요.");
+                return;
+            }
+            if (content.length < 5 || content.length > 5000) {
+                alert("상세 내용은 5자 이상 5,000자 이하로 입력해 주세요.");
+                return;
+            }
+            const res = await fetch('/bff/support/tickets', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    category: document.getElementById("userTicketCategory").value,
+                    title,
+                    content,
+                    deviceInfo: navigator.userAgent.slice(0, 120)
+                })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok) {
+                alert("문의/민원이 정상 접수되었습니다.");
+                userTicketForm.reset();
+                loadMyTickets();
+            } else {
+                alert(data.message || "접수에 실패했습니다.");
+            }
+        });
+    }
+
+    if (openChangePwLink && changePwModal) {
+        openChangePwLink.addEventListener("click", (e) => {
+            e.preventDefault();
+            changePwForm?.reset();
+            changePwModal.style.display = 'flex';
+        });
+        closeChangePwModal?.addEventListener("click", () => { changePwModal.style.display = 'none'; });
+    }
+
+    if (changePwForm) {
+        changePwForm.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const currentPassword = document.getElementById("curPasswordInput").value;
+            const newPassword = document.getElementById("newPasswordInput").value;
+            const confirmPassword = document.getElementById("confirmPasswordInput").value;
+            if (newPassword !== confirmPassword) {
+                alert("새 비밀번호와 확인 비밀번호가 일치하지 않습니다.");
+                return;
+            }
+            const res = await fetch('/bff/auth/change-password', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ currentPassword, newPassword })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok) {
+                alert(data.message || "비밀번호가 변경되었습니다. 다시 로그인해 주세요.");
+                window.location.href = '/login';
+            } else {
+                alert(data.message || "비밀번호 변경에 실패했습니다.");
+            }
         });
     }
 });
