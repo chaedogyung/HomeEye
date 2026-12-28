@@ -24,6 +24,32 @@ document.addEventListener("DOMContentLoaded", function () {
     const btnRetryCamera = document.getElementById("btnRetryCamera");
     const btnScreenShare = document.getElementById("btnScreenShare");
     const btnTestStream = document.getElementById("btnTestStream");
+    const btnPowerSave = document.getElementById("btnPowerSave");
+    const powerSaveOverlay = document.getElementById("powerSaveOverlay");
+    const powerSaveClock = document.getElementById("powerSaveClock");
+
+    let powerSaveClockTimer = null;
+    function updatePowerSaveClock() {
+        if (!powerSaveClock) return;
+        const now = new Date();
+        const hh = String(now.getHours()).padStart(2, '0');
+        const mm = String(now.getMinutes()).padStart(2, '0');
+        powerSaveClock.textContent = `${hh}:${mm}`;
+    }
+    if (btnPowerSave && powerSaveOverlay) {
+        btnPowerSave.addEventListener("click", () => {
+            updatePowerSaveClock();
+            powerSaveOverlay.style.display = "flex";
+            powerSaveClockTimer = setInterval(updatePowerSaveClock, 15000);
+        });
+        powerSaveOverlay.addEventListener("click", () => {
+            powerSaveOverlay.style.display = "none";
+            if (powerSaveClockTimer) {
+                clearInterval(powerSaveClockTimer);
+                powerSaveClockTimer = null;
+            }
+        });
+    }
 
     if (window.HomeEyeE2EE && typeof window.HomeEyeE2EE.protectMediaElement === 'function') {
         window.HomeEyeE2EE.protectMediaElement(videoElement);
